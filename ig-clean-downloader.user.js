@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IG Clean Downloader (HQ Media, Thumbnails, Avatars, EXIF & Picker)
 // @namespace    https://github.com/mandy321/ig-clean-downloader
-// @version      1.4.4
+// @version      1.4.5
 // @author       mandy321
 // @license      MIT
 // @description  Download or preview in a new tab the highest-quality Instagram posts, carousels, reels, stories, highlights, video thumbnails, and HD profile pictures, with thumbnail picker modal, EXIF injection, story tagged profiles, and native video controls.
@@ -904,10 +904,18 @@
             if (mode === 'all') {
                 const trayKey = highlightId || (storyUserFromUrl ? storyUserFromUrl.toLowerCase() : null);
                 let items = (trayKey ? storyTrays.get(trayKey) : null) || findStoryTrayInReactFiber(container);
-                if (!items && (highlightId || storyUserFromUrl)) {
-                    items = await fetchStoryTrayFallback(highlightId || storyUserFromUrl);
+                const enrich = (arr) => (arr || []).map(x => {
+                    const id = x?.pk ? String(x.pk) : (x?.id ? String(x.id).split('_')[0] : null);
+                    return (id && mediaById.get(id)) ? mediaById.get(id) : x;
+                });
+                items = enrich(items);
+
+                const hasDomVideo = !!container.querySelector('video');
+                if ((!items.length || (hasDomVideo && !items.some(i => pickBestVideo(i)))) && (highlightId || storyUserFromUrl)) {
+                    const fetchedTray = await fetchStoryTrayFallback(highlightId || storyUserFromUrl);
+                    if (fetchedTray?.length) items = enrich(fetchedTray);
                 }
-                if (!items?.length) return alert('Could not find story/highlight tray items.');
+                if (!items.length) return alert('Could not find story/highlight tray items.');
 
                 const entries = items.map((sItem, idx) => {
                     const uname = getUsernameFromContainer(container, sItem);
