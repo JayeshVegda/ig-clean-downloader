@@ -2,7 +2,10 @@
 // @name         IG Clean Downloader (HQ Media, Thumbnails, Avatars, EXIF & Picker)
 // @namespace    https://github.com/mandy321/ig-clean-downloader
 // @version      1.4.4
+// @author       mandy321
+// @license      MIT
 // @description  Download or preview in a new tab the highest-quality Instagram posts, carousels, reels, stories, highlights, video thumbnails, and HD profile pictures, with thumbnail picker modal, EXIF injection, story tagged profiles, and native video controls.
+// @icon         https://www.google.com/s2/favicons?domain=www.instagram.com&sz=32
 // @homepageURL  https://github.com/mandy321/ig-clean-downloader
 // @supportURL   https://github.com/mandy321/ig-clean-downloader/issues
 // @downloadURL  https://github.com/mandy321/ig-clean-downloader/releases/latest/download/ig-clean-downloader.user.js
