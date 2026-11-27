@@ -26,7 +26,7 @@ A fast, lightweight Tampermonkey userscript for Instagram that downloads or prev
 ## Installation
 
 1. Install **[Tampermonkey](https://www.tampermonkey.net/)** (Chrome, Edge, Brave, or Firefox).
-2. Download or open **`ig-clean-downloader.user.js`** from the [Releases](../../releases) page (or raw file) and click **Install**.
+2. Download or open **`ig-clean-downloader.user.js`** from the [Releases](https://github.com/mandy321/ig-clean-downloader/releases) page (or raw file) and click **Install**.
 3. Refresh `instagram.com`.
 
 ---
@@ -46,4 +46,4 @@ A fast, lightweight Tampermonkey userscript for Instagram that downloads or prev
 
 ## License
 
-MIT License — see [LICENSE](LICENSE).
+MIT License — see [LICENSE](https://github.com/mandy321/ig-clean-downloader/blob/main/LICENSE).
