@@ -13,7 +13,7 @@ A fast, lightweight Tampermonkey userscript for Instagram that downloads or prev
   - Open **HD Profile Pictures** in a new tab (`↗`).
 - **One-Click Download + Thumbnail Picker Modal:**
   - Instant 1-click download (`↓`) for the currently visible photo/video.
-  - **Carousel & Story/Highlight Picker (`☁️`):** Opens a clean dark modal with slide previews, checkboxes, **Select All**, **Download Selected**, and **Download All**.
+  - **Visual Media & Thumbnail Picker (`☁️`):** Opens a clean dark modal showing all slides, photos, videos, and video thumbnails for any Post, Carousel, Reel, or Story/Highlight—with checkboxes, **Select All**, **Download Selected**, **Download All**, **Save All Thumbnails**, and per-card video thumbnail buttons (`🖼` / `👁`).
 - **EXIF Metadata Injection:** Automatically embeds the original post/story **Date & Time** (`DateTimeOriginal`), **Artist** (`@username`), and **Source URL** into downloaded `.jpg` files via `piexifjs` so photo libraries sort them by original publish date.
 - **Smart Filenames:** Saves files cleanly as `username_YYYY-MM-DD_shortcode.mp4` (or `.jpg` / `_thumb.jpg`).
 - **Story Tagged-Profiles Popup (`@`):** Lists accounts mentioned or tagged in the current Story/Highlight with clickable profile links.
@@ -37,7 +37,7 @@ A fast, lightweight Tampermonkey userscript for Instagram that downloads or prev
 | :--- | :--- | :--- |
 | **↓** | Download highest-quality photo/video/avatar | Posts, Reels, Stories, Highlights, Profiles |
 | **↗** | Open highest-quality media/avatar in a new tab | Posts, Reels, Stories, Highlights, Profiles |
-| **☁️** | Open visual Thumbnail-Picker Modal | Carousels, Stories, Highlights |
+| **☁️** | Open visual Media & Thumbnail Picker Modal | All Posts, Carousels, Reels, Stories, Highlights |
 | **🖼** | Download highest-resolution video thumbnail | Video Posts, Reels, Video Stories |
 | **👁** | Preview highest-resolution video thumbnail in a new tab | Video Posts, Reels, Video Stories |
 | **@** | View tagged/mentioned profiles in current story | Stories, Highlights |

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IG Clean Downloader (HQ Media, Thumbnails, Avatars, EXIF & Picker)
 // @namespace    https://github.com/mandy321/ig-clean-downloader
-// @version      1.4.2
+// @version      1.4.3
 // @description  Download or preview in a new tab the highest-quality Instagram posts, carousels, reels, stories, highlights, video thumbnails, and HD profile pictures, with thumbnail picker modal, EXIF injection, story tagged profiles, and native video controls.
 // @homepageURL  https://github.com/mandy321/ig-clean-downloader
 // @supportURL   https://github.com/mandy321/ig-clean-downloader/issues
@@ -27,6 +27,7 @@
     'use strict';
 
     const IG_APP_ID = '936619743392459';
+    const ENABLE_EXIF = true;
     const RESERVED_SEGMENTS = new Set(['audio', 'videos', 'comments', 'liked_by', 'explore', 'reels', 'reel', 'p']);
     const mediaByCode = new Map();
     const mediaById = new Map();
@@ -446,31 +447,17 @@
     }
 
     function triggerBlobDownload(blob, filename) {
+        // Do not pass page-scoped blob: URLs to GM_download(); background workers
+        // in MV3 extensions often fail silently on them. Use a direct <a download>.
         const blobUrl = URL.createObjectURL(blob);
-        const anchorDownload = () => {
-            const a = document.createElement('a');
-            a.href = blobUrl;
-            a.download = filename;
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
-            setTimeout(() => URL.revokeObjectURL(blobUrl), 15000);
-        };
-
-        if (typeof GM_download === 'function') {
-            try {
-                GM_download({
-                    url: blobUrl,
-                    name: filename,
-                    saveAs: false,
-                    onload: () => setTimeout(() => URL.revokeObjectURL(blobUrl), 15000),
-                    onerror: anchorDownload,
-                    ontimeout: anchorDownload
-                });
-                return;
-            } catch (_) {}
-        }
-        anchorDownload();
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = filename;
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 15000);
     }
 
     function openUrlInNewTab(url) {
@@ -510,20 +497,29 @@
                 responseType: 'blob',
                 onload: async (res) => {
                     if (res.status >= 400 || !res.response || !res.response.size) {
+                        console.warn('[IG Clean] GM_xmlhttpRequest fallback:', res.status);
                         return directGmDownload();
                     }
-                    let blob = res.response;
-                    if (isJpg && exifMeta) {
-                        blob = await injectExifIntoJpegBlob(blob, exifMeta);
+                    try {
+                        let blob = res.response;
+                        if (isJpg && exifMeta && ENABLE_EXIF) {
+                            blob = await injectExifIntoJpegBlob(blob, exifMeta);
+                        }
+                        triggerBlobDownload(blob, filename);
+                    } catch (err) {
+                        console.warn('[IG Clean] Blob save error, falling back:', err);
+                        directGmDownload();
                     }
-                    triggerBlobDownload(blob, filename);
                 },
-                onerror: directGmDownload,
+                onerror: (err) => {
+                    console.warn('[IG Clean] GM_xmlhttpRequest error:', err);
+                    directGmDownload();
+                },
                 ontimeout: directGmDownload
             });
         };
 
-        if (isJpg && exifMeta && typeof piexif !== 'undefined') {
+        if (isJpg && exifMeta && ENABLE_EXIF && typeof piexif !== 'undefined') {
             return fetchBlobAndSave();
         }
 
@@ -593,9 +589,17 @@
         dlAllBtn.className = 'ig-clean-modal-btn';
         dlAllBtn.textContent = 'Download All';
 
+        const dlAllThumbsBtn = document.createElement('button');
+        dlAllThumbsBtn.type = 'button';
+        dlAllThumbsBtn.className = 'ig-clean-modal-btn';
+        dlAllThumbsBtn.textContent = 'Save All Thumbnails';
+
         actions.appendChild(selectAllLabel);
         actions.appendChild(dlSelectedBtn);
         actions.appendChild(dlAllBtn);
+        if (entries.some(e => e.thumbUrl)) {
+            actions.appendChild(dlAllThumbsBtn);
+        }
 
         const grid = document.createElement('div');
         grid.className = 'ig-clean-modal-grid';
@@ -614,13 +618,13 @@
             const thumbWrap = document.createElement('div');
             thumbWrap.className = 'ig-clean-card-thumb';
             const img = document.createElement('img');
-            img.src = entry.previewUrl || entry.url;
+            img.src = entry.previewUrl || entry.thumbUrl || entry.url;
             img.loading = 'lazy';
             thumbWrap.appendChild(img);
 
             const badge = document.createElement('span');
             badge.className = 'ig-clean-card-badge';
-            badge.textContent = `${idx + 1} · ${entry.isVideo ? 'VID' : 'IMG'}`;
+            badge.textContent = entry.label || `${idx + 1} · ${entry.isVideo ? 'VID' : 'IMG'}`;
             thumbWrap.appendChild(badge);
 
             thumbWrap.addEventListener('click', () => {
@@ -633,16 +637,35 @@
 
             const dlOne = document.createElement('button');
             dlOne.type = 'button';
+            dlOne.title = 'Save Highest Quality';
             dlOne.textContent = '↓ Save';
             dlOne.addEventListener('click', () => downloadFile(entry.url, entry.filename, entry.exifMeta));
 
             const openOne = document.createElement('button');
             openOne.type = 'button';
+            openOne.title = 'Open in New Tab';
             openOne.textContent = '↗ Tab';
             openOne.addEventListener('click', () => openUrlInNewTab(entry.url));
 
             cardFooter.appendChild(dlOne);
             cardFooter.appendChild(openOne);
+
+            if (entry.isVideo && entry.thumbUrl) {
+                const dlThumb = document.createElement('button');
+                dlThumb.type = 'button';
+                dlThumb.title = 'Save Video Thumbnail';
+                dlThumb.textContent = '🖼';
+                dlThumb.addEventListener('click', () => downloadFile(entry.thumbUrl, entry.thumbFilename || `${entry.filename}_thumb.jpg`, entry.exifMeta));
+
+                const viewThumb = document.createElement('button');
+                viewThumb.type = 'button';
+                viewThumb.title = 'Preview Video Thumbnail in New Tab';
+                viewThumb.textContent = '👁';
+                viewThumb.addEventListener('click', () => openUrlInNewTab(entry.thumbUrl));
+
+                cardFooter.appendChild(dlThumb);
+                cardFooter.appendChild(viewThumb);
+            }
 
             card.appendChild(cb);
             card.appendChild(thumbWrap);
@@ -667,6 +690,17 @@
             batchSave(chosen);
         });
         dlAllBtn.addEventListener('click', () => batchSave(entries));
+        dlAllThumbsBtn.addEventListener('click', () => {
+            const thumbEntries = entries
+                .filter(e => e.thumbUrl || !e.isVideo)
+                .map(e => ({
+                    url: e.thumbUrl || e.url,
+                    filename: e.isVideo ? (e.thumbFilename || `${e.filename}_thumb.jpg`) : e.filename,
+                    exifMeta: e.exifMeta
+                }));
+            if (!thumbEntries.length) return alert('No thumbnails found.');
+            batchSave(thumbEntries);
+        });
 
         modal.appendChild(header);
         modal.appendChild(actions);
@@ -850,8 +884,10 @@
                     return {
                         isVideo: !!vUrl,
                         url: vUrl || iUrl,
+                        thumbUrl: iUrl,
                         previewUrl: iUrl || vUrl,
                         filename: `${prefix}.${vUrl ? 'mp4' : 'jpg'}`,
+                        thumbFilename: `${prefix}_thumb.jpg`,
                         exifMeta: {
                             date: getTimestampDate(sItem, container),
                             username: uname,
@@ -921,27 +957,110 @@
 
         const username = getUsernameFromContainer(container, media);
 
-        // Popup Thumbnail-Picker Modal for Carousel Slides
-        if (mode === 'all' && Array.isArray(media?.carousel_media)) {
-            const entries = media.carousel_media.map((slide, idx) => {
-                const dateStr = formatDatePrefix(slide, container) || formatDatePrefix(media, container);
-                const base = [username, dateStr, shortcode, idx + 1].filter(Boolean).join('_');
-                const vUrl = pickBestVideo(slide);
-                const iUrl = pickBestImage(slide);
-                return {
-                    isVideo: !!vUrl,
-                    url: vUrl || iUrl,
-                    previewUrl: iUrl || vUrl,
-                    filename: `${base}.${vUrl ? 'mp4' : 'jpg'}`,
-                    exifMeta: {
-                        date: getTimestampDate(slide, container) || getTimestampDate(media, container),
-                        username,
-                        sourceUrl: shortcode ? `https://www.instagram.com/p/${shortcode}/` : location.href
-                    }
-                };
-            }).filter(e => e.url);
+        // Popup Visual Media & Thumbnail Picker Modal (Carousels, Single Posts, Videos & Reels)
+        if (mode === 'all') {
+            if (Array.isArray(media?.carousel_media) && media.carousel_media.length) {
+                const entries = media.carousel_media.map((slide, idx) => {
+                    const dateStr = formatDatePrefix(slide, container) || formatDatePrefix(media, container);
+                    const base = [username, dateStr, shortcode, idx + 1].filter(Boolean).join('_');
+                    const vUrl = pickBestVideo(slide);
+                    const iUrl = pickBestImage(slide);
+                    return {
+                        isVideo: !!vUrl,
+                        url: vUrl || iUrl,
+                        thumbUrl: iUrl,
+                        previewUrl: iUrl || vUrl,
+                        filename: `${base}.${vUrl ? 'mp4' : 'jpg'}`,
+                        thumbFilename: `${base}_thumb.jpg`,
+                        exifMeta: {
+                            date: getTimestampDate(slide, container) || getTimestampDate(media, container),
+                            username,
+                            sourceUrl: shortcode ? `https://www.instagram.com/p/${shortcode}/` : location.href
+                        }
+                    };
+                }).filter(e => e.url);
 
-            return openPickerModal(`Post ${shortcode || ''}`, entries);
+                return openPickerModal(`Post ${shortcode || ''}`, entries);
+            }
+
+            if (activeItem) {
+                const dateStr = formatDatePrefix(activeItem, container) || formatDatePrefix(media, container);
+                const base = [username, dateStr, shortcode || Date.now()].filter(Boolean).join('_');
+                const vUrl = pickBestVideo(activeItem);
+                const iUrl = pickBestImage(activeItem);
+                const exifMeta = {
+                    date: getTimestampDate(activeItem, container) || getTimestampDate(media, container),
+                    username,
+                    sourceUrl: shortcode ? `https://www.instagram.com/p/${shortcode}/` : location.href
+                };
+
+                const entries = [];
+                if (vUrl) {
+                    entries.push({
+                        isVideo: true,
+                        label: '1 · VID',
+                        url: vUrl,
+                        thumbUrl: iUrl,
+                        previewUrl: iUrl || vUrl,
+                        filename: `${base}.mp4`,
+                        thumbFilename: `${base}_thumb.jpg`,
+                        exifMeta
+                    });
+                }
+                if (iUrl) {
+                    entries.push({
+                        isVideo: false,
+                        label: vUrl ? '2 · THUMB' : '1 · IMG',
+                        url: iUrl,
+                        thumbUrl: iUrl,
+                        previewUrl: iUrl,
+                        filename: vUrl ? `${base}_thumb.jpg` : `${base}.jpg`,
+                        exifMeta
+                    });
+                }
+                if (entries.length) {
+                    return openPickerModal(`Post ${shortcode || ''}`, entries);
+                }
+            }
+
+            // DOM fallback for Picker Modal
+            const domVideo = container.querySelector('video');
+            const domImgs = [...container.querySelectorAll('img')].filter(i => {
+                const r = i.getBoundingClientRect();
+                return r.width > 150 && !i.closest('header');
+            });
+            const base = [username, formatDatePrefix(null, container), shortcode || Date.now()].filter(Boolean).join('_');
+            const entries = [];
+            if (domVideo?.src && !domVideo.src.startsWith('blob:')) {
+                entries.push({
+                    isVideo: true,
+                    label: '1 · VID',
+                    url: domVideo.src,
+                    thumbUrl: domVideo.poster || domImgs[0]?.src,
+                    previewUrl: domVideo.poster || domImgs[0]?.src,
+                    filename: `${base}.mp4`,
+                    thumbFilename: `${base}_thumb.jpg`,
+                    exifMeta: null
+                });
+            }
+            const seenSrc = new Set();
+            [domVideo?.poster, ...domImgs.map(i => i.src)].filter(Boolean).forEach((src) => {
+                if (seenSrc.has(src)) return;
+                seenSrc.add(src);
+                entries.push({
+                    isVideo: false,
+                    label: domVideo ? 'THUMB' : `IMG ${entries.length + 1}`,
+                    url: src,
+                    thumbUrl: src,
+                    previewUrl: src,
+                    filename: `${base}${domVideo ? '_thumb' : `_${entries.length + 1}`}.jpg`,
+                    exifMeta: null
+                });
+            });
+            if (entries.length) {
+                return openPickerModal(`Post ${shortcode || ''}`, entries);
+            }
+            return alert('Could not find post media or thumbnails.');
         }
 
         const dateStr = formatDatePrefix(activeItem, container) || formatDatePrefix(media, container);
@@ -1094,9 +1213,8 @@
             container.appendChild(bar);
         }
 
-        const hasCarousel = container.querySelectorAll('ul > li').length > 1;
-        if ((isStory || hasCarousel) && !bar.querySelector('.ig-clean-all-btn')) {
-            bar.appendChild(makeBtn(SVG_ALL, isStory ? 'Open Story / Highlight Picker' : 'Open Carousel Picker', 'ig-clean-all-btn', () => handleAction(container, 'all')));
+        if (!bar.querySelector('.ig-clean-all-btn')) {
+            bar.appendChild(makeBtn(SVG_ALL, isStory ? 'Open Story / Highlight Picker' : 'Open Visual Media & Thumbnail Picker', 'ig-clean-all-btn', () => handleAction(container, 'all')));
         }
 
         if (container.querySelector('video')) {
