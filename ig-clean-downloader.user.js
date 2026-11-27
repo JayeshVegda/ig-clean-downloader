@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IG Clean Downloader (HQ Media, Thumbnails, Avatars, EXIF & Picker)
 // @namespace    https://github.com/mandy321/ig-clean-downloader
-// @version      1.4.3
+// @version      1.4.4
 // @description  Download or preview in a new tab the highest-quality Instagram posts, carousels, reels, stories, highlights, video thumbnails, and HD profile pictures, with thumbnail picker modal, EXIF injection, story tagged profiles, and native video controls.
 // @homepageURL  https://github.com/mandy321/ig-clean-downloader
 // @supportURL   https://github.com/mandy321/ig-clean-downloader/issues
@@ -105,6 +105,11 @@
         return user?.profile_pic_url_hd || user?.profile_pic_url || null;
     }
 
+    function maxMediaArea(list) {
+        if (!Array.isArray(list) || !list.length) return 0;
+        return Math.max(...list.map(c => (c?.width || 0) * (c?.height || 0)));
+    }
+
     function mergeMediaEntry(map, key, incoming) {
         const existing = map.get(key);
         if (!existing) {
@@ -112,12 +117,22 @@
             return;
         }
         const merged = { ...existing, ...incoming };
-        if (!incoming.video_versions?.length && existing.video_versions?.length) merged.video_versions = existing.video_versions;
+        const existingVidArea = maxMediaArea(existing.video_versions);
+        const incomingVidArea = maxMediaArea(incoming.video_versions);
+        if (existingVidArea > incomingVidArea || (!incoming.video_versions?.length && existing.video_versions?.length)) {
+            merged.video_versions = existing.video_versions;
+        }
         if (!incoming.video_url && existing.video_url) merged.video_url = existing.video_url;
         if (!incoming.playable_url_quality_hd && existing.playable_url_quality_hd) merged.playable_url_quality_hd = existing.playable_url_quality_hd;
         if (!incoming.video_dash_manifest && existing.video_dash_manifest) merged.video_dash_manifest = existing.video_dash_manifest;
         if (!incoming.carousel_media?.length && existing.carousel_media?.length) merged.carousel_media = existing.carousel_media;
-        if ((existing.image_versions2?.candidates?.length || 0) > (incoming.image_versions2?.candidates?.length || 0)) {
+
+        const existingImgArea = maxMediaArea(existing.image_versions2?.candidates);
+        const incomingImgArea = maxMediaArea(incoming.image_versions2?.candidates);
+        if (
+            existingImgArea > incomingImgArea ||
+            (existingImgArea === incomingImgArea && (existing.image_versions2?.candidates?.length || 0) > (incoming.image_versions2?.candidates?.length || 0))
+        ) {
             merged.image_versions2 = existing.image_versions2;
         }
         map.set(key, merged);
@@ -559,7 +574,9 @@
 
         const header = document.createElement('div');
         header.className = 'ig-clean-modal-header';
-        header.innerHTML = `<span>${titleText} (${entries.length})</span>`;
+        const titleSpan = document.createElement('span');
+        titleSpan.textContent = `${titleText} (${entries.length})`;
+        header.appendChild(titleSpan);
 
         const closeBtn = document.createElement('button');
         closeBtn.type = 'button';
@@ -589,6 +606,11 @@
         dlAllBtn.className = 'ig-clean-modal-btn';
         dlAllBtn.textContent = 'Download All';
 
+        const dlAllVideosBtn = document.createElement('button');
+        dlAllVideosBtn.type = 'button';
+        dlAllVideosBtn.className = 'ig-clean-modal-btn';
+        dlAllVideosBtn.textContent = 'Save All Videos';
+
         const dlAllThumbsBtn = document.createElement('button');
         dlAllThumbsBtn.type = 'button';
         dlAllThumbsBtn.className = 'ig-clean-modal-btn';
@@ -597,6 +619,9 @@
         actions.appendChild(selectAllLabel);
         actions.appendChild(dlSelectedBtn);
         actions.appendChild(dlAllBtn);
+        if (entries.some(e => e.isVideo)) {
+            actions.appendChild(dlAllVideosBtn);
+        }
         if (entries.some(e => e.thumbUrl)) {
             actions.appendChild(dlAllThumbsBtn);
         }
@@ -690,6 +715,11 @@
             batchSave(chosen);
         });
         dlAllBtn.addEventListener('click', () => batchSave(entries));
+        dlAllVideosBtn.addEventListener('click', () => {
+            const videoEntries = entries.filter(e => e.isVideo);
+            if (!videoEntries.length) return alert('No videos found.');
+            batchSave(videoEntries);
+        });
         dlAllThumbsBtn.addEventListener('click', () => {
             const thumbEntries = entries
                 .filter(e => e.thumbUrl || !e.isVideo)
@@ -751,7 +781,9 @@
 
         const header = document.createElement('div');
         header.className = 'ig-clean-modal-header';
-        header.innerHTML = `<span>Tagged Profiles (${usernames.length})</span>`;
+        const titleSpan = document.createElement('span');
+        titleSpan.textContent = `Tagged Profiles (${usernames.length})`;
+        header.appendChild(titleSpan);
         const closeBtn = document.createElement('button');
         closeBtn.type = 'button';
         closeBtn.className = 'ig-clean-modal-close';
@@ -810,7 +842,7 @@
         const ul = container.querySelector('ul');
         if (!ul) return 0;
 
-        const slides = [...ul.children].filter(li => li.getBoundingClientRect().width > 64);
+        const slides = [...ul.children].filter(li => li.getBoundingClientRect().width > 64 && li.querySelector('img, video'));
         if (slides.length <= 1) return 0;
 
         const vpRect = ul.parentElement?.getBoundingClientRect() || container.getBoundingClientRect();
@@ -1124,27 +1156,30 @@
             }
         });
 
-        const toggleControls = (e) => {
+        const toggleVideoControls = (vid, e) => {
             e.preventDefault();
             e.stopPropagation();
-            const enabling = !video.controls;
-            video.controls = enabling;
+            const enabling = !vid.controls;
+            vid.controls = enabling;
             if (enabling) {
-                video.dataset.igOrigZ = video.style.zIndex || '';
-                video.style.zIndex = '9998';
-                video.style.position = video.style.position || 'relative';
+                vid.dataset.igOrigZ = vid.style.zIndex || '';
+                vid.style.zIndex = '9998';
+                vid.style.position = vid.style.position || 'relative';
             } else {
-                video.style.zIndex = video.dataset.igOrigZ || '';
+                vid.style.zIndex = vid.dataset.igOrigZ || '';
             }
         };
 
-        video.addEventListener('contextmenu', toggleControls);
-        if (container) {
+        video.addEventListener('contextmenu', (e) => toggleVideoControls(video, e));
+        if (container && !container.dataset.igContextBound) {
+            container.dataset.igContextBound = '1';
             container.addEventListener('contextmenu', (e) => {
                 if (e.target.closest('.ig-clean-bar') || e.target.closest('.ig-clean-modal-backdrop')) return;
-                if (e.target === video || container.contains(video)) {
-                    toggleControls(e);
-                }
+                const activeVid = [...container.querySelectorAll('video')].find(v => {
+                    const r = v.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0 && e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+                });
+                if (activeVid) toggleVideoControls(activeVid, e);
             });
         }
     }
@@ -1224,6 +1259,8 @@
             if (!bar.querySelector('.ig-clean-eye-btn')) {
                 bar.appendChild(makeBtn(SVG_EYE, 'Preview Thumbnail in New Tab', 'ig-clean-eye-btn', () => handleAction(container, 'thumb_newtab')));
             }
+        } else {
+            bar.querySelectorAll('.ig-clean-th-btn, .ig-clean-eye-btn').forEach(b => b.remove());
         }
     }
 
@@ -1262,8 +1299,19 @@
 
         if (location.pathname.startsWith('/reels/')) {
             document.querySelectorAll('section video').forEach(v => {
-                const box = v.closest('div[style], section > div') || v.parentElement;
-                if (box) injectButtons(box);
+                let box = v.parentElement;
+                while (box && box !== document.body) {
+                    const r = box.getBoundingClientRect();
+                    if (r.width >= 200 && r.height >= 320 && box.querySelector('a[href*="/reel"], button, svg')) {
+                        break;
+                    }
+                    box = box.parentElement;
+                }
+                if (box && box !== document.body && !box.querySelector('video ~ video')) {
+                    injectButtons(box);
+                } else if (v.parentElement) {
+                    injectButtons(v.parentElement);
+                }
             });
         }
 
