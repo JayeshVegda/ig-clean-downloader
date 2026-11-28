@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IG Clean Downloader (HQ Media, Thumbnails, Avatars, EXIF & Picker)
 // @namespace    https://github.com/mandy321/ig-clean-downloader
-// @version      1.5.1
+// @version      1.5.2
 // @author       mandy321
 // @license      MIT
 // @description  Download or preview in a new tab the highest-quality Instagram posts, carousels, reels, stories, highlights, video thumbnails, and HD profile pictures, with thumbnail picker modal, EXIF injection, story tagged profiles, and native video controls.
@@ -1286,41 +1286,48 @@
             .slice(0, 180);
     }
 
-    function injectExifIntoJpegBlob(blob, exifMeta) {
-        return new Promise((resolve) => {
-            if (typeof piexif === 'undefined' || !exifMeta || !blob || !blob.size || (blob.type && !blob.type.includes('jpeg'))) {
-                return resolve(blob);
+    function uint8ToBase64(bytes) {
+        let bin = '';
+        const chunk = 0x8000;
+        for (let i = 0; i < bytes.length; i += chunk) {
+            bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+        }
+        return btoa(bin);
+    }
+
+    function dataUrlToBlob(dataUrl, mime = 'image/jpeg') {
+        const bin = atob(dataUrl.split(',')[1]);
+        const arr = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+        return new Blob([arr], { type: mime });
+    }
+
+    function injectExifIntoJpegBytes(bytes, exifMeta) {
+        if (!bytes || bytes.length < 4 || bytes[0] !== 0xFF || bytes[1] !== 0xD8) {
+            return { dataUrl: null, blob: new Blob([bytes || new Uint8Array(0)], { type: 'application/octet-stream' }), exifApplied: false };
+        }
+        const rawDataUrl = `data:image/jpeg;base64,${uint8ToBase64(bytes)}`;
+        if (typeof piexif === 'undefined' || !exifMeta || !ENABLE_EXIF) {
+            return { dataUrl: rawDataUrl, blob: new Blob([bytes], { type: 'image/jpeg' }), exifApplied: false };
+        }
+        try {
+            const zeroth = {};
+            const exif = {};
+            const exifStr = formatExifDate(exifMeta.date);
+            if (exifStr) {
+                zeroth[piexif.ImageIFD.DateTime] = exifStr;
+                exif[piexif.ExifIFD.DateTimeOriginal] = exifStr;
+                exif[piexif.ExifIFD.DateTimeDigitized] = exifStr;
             }
-            const reader = new FileReader();
-            reader.onload = () => {
-                try {
-                    const dataUrl = reader.result;
-                    if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/jpeg')) {
-                        return resolve(blob);
-                    }
-                    const zeroth = {};
-                    const exif = {};
-                    const exifStr = formatExifDate(exifMeta.date);
-                    if (exifStr) {
-                        zeroth[piexif.ImageIFD.DateTime] = exifStr;
-                        exif[piexif.ExifIFD.DateTimeOriginal] = exifStr;
-                        exif[piexif.ExifIFD.DateTimeDigitized] = exifStr;
-                    }
-                    if (exifMeta.username) zeroth[piexif.ImageIFD.Artist] = `@${exifMeta.username}`;
-                    if (exifMeta.sourceUrl) zeroth[piexif.ImageIFD.ImageDescription] = exifMeta.sourceUrl;
-                    const exifBytes = piexif.dump({ '0th': zeroth, Exif: exif });
-                    const updatedDataUrl = piexif.insert(exifBytes, dataUrl);
-                    const bin = atob(updatedDataUrl.split(',')[1]);
-                    const arr = new Uint8Array(bin.length);
-                    for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-                    resolve(new Blob([arr], { type: 'image/jpeg' }));
-                } catch (_) {
-                    resolve(blob);
-                }
-            };
-            reader.onerror = () => resolve(blob);
-            reader.readAsDataURL(blob);
-        });
+            if (exifMeta.username) zeroth[piexif.ImageIFD.Artist] = `@${exifMeta.username}`;
+            if (exifMeta.sourceUrl) zeroth[piexif.ImageIFD.ImageDescription] = exifMeta.sourceUrl;
+            const exifBytes = piexif.dump({ '0th': zeroth, Exif: exif });
+            const updatedDataUrl = piexif.insert(exifBytes, rawDataUrl);
+            return { dataUrl: updatedDataUrl, blob: null, exifApplied: true };
+        } catch (err) {
+            console.warn('[IG Clean] EXIF injection skipped:', err);
+            return { dataUrl: rawDataUrl, blob: new Blob([bytes], { type: 'image/jpeg' }), exifApplied: false };
+        }
     }
 
     function triggerBlobDownload(blob, filename) {
@@ -1328,15 +1335,17 @@
         const a = document.createElement('a');
         a.href = blobUrl;
         a.download = sanitizeFilename(filename);
+        a.rel = 'noopener';
         a.style.display = 'none';
         document.body.appendChild(a);
         a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(blobUrl), 15000);
+        setTimeout(() => a.remove(), 2500);
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 30000);
     }
 
     function openUrlInNewTab(url) {
         if (!url) return alert('Could not find media URL.');
+        console.log('[IG Clean] Opening tab:', url);
         if (typeof GM_openInTab === 'function') {
             GM_openInTab(url, { active: true, insert: true });
         } else {
@@ -1352,63 +1361,138 @@
         const directGmDownload = () => {
             if (typeof GM_download === 'function') {
                 try {
+                    console.log('[IG Clean] Downloading via GM_download(https):', safeName);
                     GM_download({
                         url,
                         name: safeName,
                         saveAs: false,
-                        onerror: () => openUrlInNewTab(url),
-                        ontimeout: () => openUrlInNewTab(url)
+                        onerror: (err) => {
+                            console.warn('[IG Clean] GM_download(https) failed, opening tab:', err);
+                            openUrlInNewTab(url);
+                        },
+                        ontimeout: () => {
+                            console.warn('[IG Clean] GM_download(https) timed out, opening tab');
+                            openUrlInNewTab(url);
+                        }
                     });
                     return;
-                } catch (_) {}
+                } catch (err) {
+                    console.warn('[IG Clean] GM_download(https) threw:', err);
+                }
             }
             openUrlInNewTab(url);
         };
 
-        const fetchBlobAndSave = (onFail = directGmDownload) => {
+        const savePreparedJpeg = (prepared) => {
+            const fallbackToBlobOrUrl = () => {
+                try {
+                    const outBlob = prepared.blob || (prepared.dataUrl ? dataUrlToBlob(prepared.dataUrl, 'image/jpeg') : null);
+                    if (outBlob) {
+                        console.log('[IG Clean] Saving via blob <a download>:', safeName);
+                        triggerBlobDownload(outBlob, safeName);
+                        return;
+                    }
+                } catch (err) {
+                    console.warn('[IG Clean] Blob download fallback failed:', err);
+                }
+                directGmDownload();
+            };
+
+            // In Chrome/Brave MV3, GM_download works reliably with self-contained data: URLs
+            if (prepared.dataUrl && typeof GM_download === 'function') {
+                try {
+                    console.log('[IG Clean] Downloading via GM_download(data:):', { name: safeName, exif: prepared.exifApplied });
+                    GM_download({
+                        url: prepared.dataUrl,
+                        name: safeName,
+                        saveAs: false,
+                        onerror: (err) => {
+                            console.warn('[IG Clean] GM_download(data:) failed, falling back to blob:', err);
+                            fallbackToBlobOrUrl();
+                        },
+                        ontimeout: () => {
+                            console.warn('[IG Clean] GM_download(data:) timed out, falling back to blob');
+                            fallbackToBlobOrUrl();
+                        }
+                    });
+                    return;
+                } catch (err) {
+                    console.warn('[IG Clean] GM_download(data:) threw:', err);
+                }
+            }
+            fallbackToBlobOrUrl();
+        };
+
+        const fetchBufferAndSave = (onFail = directGmDownload) => {
             if (typeof GM_xmlhttpRequest !== 'function') return onFail();
+            console.log('[IG Clean] Fetching via GM_xmlhttpRequest:', { name: safeName, isJpg });
             GM_xmlhttpRequest({
                 method: 'GET',
                 url,
-                responseType: 'blob',
+                responseType: 'arraybuffer',
                 headers: isJpg ? { Accept: 'image/jpeg,image/png,*/*;q=0.8' } : undefined,
                 timeout: isJpg ? 30000 : 120000,
                 onload: async (res) => {
-                    if (res.status >= 400 || !res.response || !res.response.size) {
+                    if (res.status >= 400 || !res.response) {
+                        console.warn('[IG Clean] GM_xmlhttpRequest HTTP error:', res.status);
                         return onFail();
                     }
                     try {
-                        let blob = res.response;
-                        if (isJpg && exifMeta && ENABLE_EXIF) {
-                            blob = await injectExifIntoJpegBlob(blob, exifMeta);
+                        let buf = res.response;
+                        if (buf instanceof Blob) buf = await buf.arrayBuffer();
+                        if (!buf || !buf.byteLength) {
+                            console.warn('[IG Clean] GM_xmlhttpRequest empty response');
+                            return onFail();
                         }
-                        triggerBlobDownload(blob, safeName);
-                    } catch (_) {
+                        const bytes = new Uint8Array(buf);
+                        if (isJpg) {
+                            savePreparedJpeg(injectExifIntoJpegBytes(bytes, exifMeta));
+                        } else {
+                            console.log('[IG Clean] Saving video via blob <a download>:', safeName);
+                            triggerBlobDownload(new Blob([bytes], { type: 'video/mp4' }), safeName);
+                        }
+                    } catch (err) {
+                        console.warn('[IG Clean] Buffer save error:', err);
                         onFail();
                     }
                 },
-                onerror: onFail,
-                ontimeout: onFail
+                onerror: (err) => {
+                    console.warn('[IG Clean] GM_xmlhttpRequest error:', err);
+                    onFail();
+                },
+                ontimeout: () => {
+                    console.warn('[IG Clean] GM_xmlhttpRequest timeout');
+                    onFail();
+                }
             });
         };
 
         if (isJpg && exifMeta && ENABLE_EXIF && typeof piexif !== 'undefined') {
-            return fetchBlobAndSave(directGmDownload);
+            return fetchBufferAndSave(directGmDownload);
         }
 
         if (typeof GM_download === 'function') {
             try {
+                console.log('[IG Clean] Downloading via GM_download(https):', safeName);
                 GM_download({
                     url,
                     name: safeName,
                     saveAs: false,
-                    onerror: () => fetchBlobAndSave(() => openUrlInNewTab(url)),
-                    ontimeout: () => fetchBlobAndSave(() => openUrlInNewTab(url))
+                    onerror: (err) => {
+                        console.warn('[IG Clean] GM_download(https) failed, trying GM_xmlhttpRequest:', err);
+                        fetchBufferAndSave(() => openUrlInNewTab(url));
+                    },
+                    ontimeout: () => {
+                        console.warn('[IG Clean] GM_download(https) timed out, trying GM_xmlhttpRequest');
+                        fetchBufferAndSave(() => openUrlInNewTab(url));
+                    }
                 });
                 return;
-            } catch (_) {}
+            } catch (err) {
+                console.warn('[IG Clean] GM_download threw:', err);
+            }
         }
-        fetchBlobAndSave(() => openUrlInNewTab(url));
+        fetchBufferAndSave(() => openUrlInNewTab(url));
     }
 
     // -------------------------------------------------------------------------
@@ -1987,6 +2071,7 @@
             const resolvedVideo = pickBestVideo(activeItem);
             const resolvedImage = pickBestImage(activeItem);
             const resolvedUrl = isThumbMode ? resolvedImage : (resolvedVideo || resolvedImage);
+            console.log('[IG Clean] Action:', { mode, shortcode, slideIndex, hasMedia: !!media, hasVideo: !!resolvedVideo, hasImage: !!resolvedImage });
 
             if (resolvedUrl) {
                 return dispatchResolvedUrls({
