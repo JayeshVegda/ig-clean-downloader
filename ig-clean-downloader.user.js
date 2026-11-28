@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IG Clean Downloader (HQ Media, Thumbnails, Avatars, EXIF & Picker)
 // @namespace    https://github.com/mandy321/ig-clean-downloader
-// @version      1.5.4
+// @version      1.5.5
 // @author       mandy321
 // @license      MIT
 // @description  Download or preview in a new tab the highest-quality Instagram posts, carousels, reels, stories, highlights, video thumbnails, and HD profile pictures, with thumbnail picker modal, EXIF injection, story tagged profiles, and native video controls.
@@ -1039,15 +1039,63 @@
 
     function getCarouselInfo(container) {
         if (!container) return { ul: null, slides: [] };
-        const uls = [...container.querySelectorAll('ul')].filter(u => u.children.length > 0);
+        const uls = [...container.querySelectorAll('ul')].filter(u => u.children.length > 0 && !u.closest('header'));
         for (const ul of uls) {
             const slides = [...ul.children].filter(li => {
-                const w = li.getBoundingClientRect().width;
-                return w > 64 && (li.querySelector('img, video') || li.getAttribute('class'));
+                const r = li.getBoundingClientRect();
+                if (r.width < 150 || r.height < 150) return false;
+                return !!(li.querySelector('video') || getPostImages(li).length || li.getAttribute('style')?.includes('translateX'));
             });
             if (slides.length > 0) return { ul, slides };
         }
         return { ul: null, slides: [] };
+    }
+
+    function parseTranslateX(el) {
+        if (!el) return null;
+        const inline = el.getAttribute?.('style') || '';
+        const mInline = inline.match(/translateX\(\s*([-\d.]+)px\s*\)/i);
+        if (mInline?.[1]) {
+            const v = parseFloat(mInline[1]);
+            if (!Number.isNaN(v)) return v;
+        }
+        try {
+            const tf = getComputedStyle(el).transform;
+            if (tf && tf !== 'none') {
+                const m2d = tf.match(/matrix\([^,]+,[^,]+,[^,]+,[^,]+,\s*([-\d.]+),/);
+                if (m2d?.[1]) return parseFloat(m2d[1]);
+                const m3d = tf.match(/matrix3d\((?:[^,]+,){12}\s*([-\d.]+),/);
+                if (m3d?.[1]) return parseFloat(m3d[1]);
+            }
+        } catch (_) {}
+        return null;
+    }
+
+    function getCarouselDotIndex(container) {
+        if (!container) return null;
+        const tablist = container.querySelector('[role="tablist"]');
+        const candidates = tablist ? [tablist] : [...container.querySelectorAll('div')];
+        for (const row of candidates) {
+            if (row.closest?.('header')) continue;
+            const kids = [...row.children];
+            if (kids.length < 2 || kids.length > 20) continue;
+            const allDots = kids.every(k => {
+                const r = k.getBoundingClientRect();
+                return r.width >= 3 && r.width <= 14 && r.height >= 3 && r.height <= 14;
+            });
+            if (!allDots) continue;
+
+            // Active dot has a distinct backgroundColor or className compared to the rest
+            const styles = kids.map(k => {
+                try { return `${k.className}|${getComputedStyle(k).backgroundColor}|${getComputedStyle(k).opacity}`; }
+                catch (_) { return k.className || ''; }
+            });
+            const counts = new Map();
+            styles.forEach(s => counts.set(s, (counts.get(s) || 0) + 1));
+            const uniqueIdx = styles.findIndex(s => counts.get(s) === 1);
+            if (uniqueIdx >= 0) return uniqueIdx;
+        }
+        return null;
     }
 
     function getVisibleSlideIndex(container) {
@@ -1055,18 +1103,33 @@
         if (imgIdx && /^\d+$/.test(imgIdx)) return Math.max(0, parseInt(imgIdx, 10) - 1);
 
         const { ul, slides } = getCarouselInfo(container);
-        if (!ul || slides.length === 0) return 0;
+        if (!ul || slides.length === 0) {
+            const dotIdx = getCarouselDotIndex(container);
+            return dotIdx !== null ? dotIdx : 0;
+        }
 
         let slideWidth = 0;
         for (const li of slides) {
             const w = li.getBoundingClientRect().width;
-            if (w > 64) {
+            if (w >= 150) {
                 slideWidth = w;
                 break;
             }
         }
 
-        const vpRect = ul.parentElement?.getBoundingClientRect() || container.getBoundingClientRect();
+        let vpEl = ul.parentElement || container;
+        let walk = ul.parentElement;
+        while (walk && walk !== container) {
+            try {
+                const ox = getComputedStyle(walk).overflowX;
+                if (ox === 'hidden' || ox === 'scroll' || ox === 'auto') {
+                    vpEl = walk;
+                    break;
+                }
+            } catch (_) {}
+            walk = walk.parentElement;
+        }
+        const vpRect = vpEl.getBoundingClientRect();
         const vpCenter = (vpRect.left + vpRect.right) / 2;
 
         let closest = slides[0];
@@ -1081,16 +1144,32 @@
             }
         });
 
-        // Virtualized carousels shift slides with inline `translateX(Npx)`; read true index from offset
-        const style = closest.getAttribute('style') || '';
         const divisor = closest.getBoundingClientRect().width || slideWidth || vpRect.width;
-        if (style.includes('translateX') && divisor > 0) {
-            const m = style.match(/translateX\(([^p]+)px\)/);
-            if (m?.[1]) {
-                const idx = Math.round(parseFloat(m[1]) / divisor);
-                if (idx >= 0) return idx;
-            }
+
+        // 1. Virtualized <li> with inline/computed translateX(Npx)
+        const liTx = parseTranslateX(closest);
+        if (liTx !== null && divisor > 0) {
+            const idx = Math.round(Math.abs(liTx) / divisor);
+            if (idx >= 0) return idx;
         }
+
+        // 2. Track <ul> (or wrapper) shifted via translateX(-Npx)
+        const ulTx = parseTranslateX(ul) ?? parseTranslateX(ul.parentElement);
+        if (ulTx !== null && ulTx < 0 && divisor > 0) {
+            const idx = Math.round(Math.abs(ulTx) / divisor);
+            if (idx >= 0) return idx;
+        }
+
+        // 3. CSS scroll-snap carousel (common in mobile view)
+        const scrollLeft = ul.scrollLeft || ul.parentElement?.scrollLeft || vpEl.scrollLeft || 0;
+        if (scrollLeft > 0 && divisor > 0) {
+            const idx = Math.round(scrollLeft / divisor);
+            if (idx >= 0) return idx;
+        }
+
+        // 4. Carousel indicator dots fallback
+        const dotIdx = getCarouselDotIndex(container);
+        if (dotIdx !== null) return dotIdx;
 
         const domIdx = slides.indexOf(closest);
         return domIdx >= 0 ? domIdx : 0;
