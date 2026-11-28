@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IG Clean Downloader (HQ Media, Thumbnails, Avatars, EXIF & Picker)
 // @namespace    https://github.com/mandy321/ig-clean-downloader
-// @version      1.5.3
+// @version      1.5.4
 // @author       mandy321
 // @license      MIT
 // @description  Download or preview in a new tab the highest-quality Instagram posts, carousels, reels, stories, highlights, video thumbnails, and HD profile pictures, with thumbnail picker modal, EXIF injection, story tagged profiles, and native video controls.
@@ -165,6 +165,26 @@
             pickBestVideoFromDash(item.video_dash_manifest) ||
             null
         );
+    }
+
+    function getMediaDimensions(item, isVideo) {
+        if (!item) return null;
+        if (isVideo) {
+            const versions = Array.isArray(item.video_versions) ? item.video_versions.filter(v => v?.url && v?.width && v?.height) : [];
+            if (versions.length) {
+                versions.sort((a, b) => (b.width * b.height) - (a.width * a.height));
+                return `${versions[0].width}×${versions[0].height}`;
+            }
+            if (item.original_width && item.original_height) return `${item.original_width}×${item.original_height}`;
+        } else {
+            const candidates = Array.isArray(item.image_versions2?.candidates) ? item.image_versions2.candidates.filter(c => c?.url && c?.width && c?.height) : [];
+            if (candidates.length) {
+                candidates.sort((a, b) => (b.width * b.height) - (a.width * a.height));
+                return `${candidates[0].width}×${candidates[0].height}`;
+            }
+            if (item.original_width && item.original_height) return `${item.original_width}×${item.original_height}`;
+        }
+        return null;
     }
 
     function pickBestAvatar(user) {
@@ -1440,14 +1460,29 @@
         grid.className = 'ig-clean-modal-grid';
 
         const checkboxes = [];
+        const cards = [];
+        const syncSelectionUI = () => {
+            let selectedCount = 0;
+            checkboxes.forEach((c, i) => {
+                const checked = !!c.checked;
+                if (checked) selectedCount++;
+                cards[i]?.classList.toggle('is-selected', checked);
+            });
+            selectAllCb.checked = checkboxes.length > 0 && selectedCount === checkboxes.length;
+            dlSelectedBtn.textContent = `Download Selected (${selectedCount})`;
+            dlSelectedBtn.disabled = selectedCount === 0;
+        };
+
         entries.forEach((entry, idx) => {
             const card = document.createElement('div');
-            card.className = 'ig-clean-card';
+            card.className = 'ig-clean-card is-selected';
+            cards.push(card);
 
             const cb = document.createElement('input');
             cb.type = 'checkbox';
             cb.className = 'ig-clean-card-cb';
             cb.checked = true;
+            cb.addEventListener('change', syncSelectionUI);
             checkboxes.push(cb);
 
             const thumbWrap = document.createElement('div');
@@ -1459,12 +1494,13 @@
 
             const badge = document.createElement('span');
             badge.className = 'ig-clean-card-badge';
-            badge.textContent = entry.label || `${idx + 1} · ${entry.isVideo ? 'VID' : 'IMG'}`;
+            const typeTag = entry.isVideo ? 'MP4' : (entry.isThumb ? 'THUMB' : 'JPG');
+            badge.textContent = entry.dims ? `${entry.dims} · ${typeTag}` : (entry.label || `${idx + 1} · ${typeTag}`);
             thumbWrap.appendChild(badge);
 
             thumbWrap.addEventListener('click', () => {
                 cb.checked = !cb.checked;
-                selectAllCb.checked = checkboxes.every(c => c.checked);
+                syncSelectionUI();
             });
 
             const cardFooter = document.createElement('div');
@@ -1511,8 +1547,11 @@
             grid.appendChild(card);
         });
 
+        syncSelectionUI();
+
         selectAllCb.addEventListener('change', () => {
             checkboxes.forEach(c => { c.checked = selectAllCb.checked; });
+            syncSelectionUI();
         });
 
         const batchSave = (list) => {
@@ -1664,6 +1703,7 @@
                 url: vUrl || iUrl,
                 thumbUrl: iUrl,
                 previewUrl: iUrl || vUrl,
+                dims: getMediaDimensions(sItem, !!vUrl),
                 filename: `${prefix}.${vUrl ? 'mp4' : 'jpg'}`,
                 thumbFilename: `${prefix}_thumb.jpg`
             };
@@ -1838,6 +1878,7 @@
                             url: vUrl || iUrl,
                             thumbUrl: iUrl,
                             previewUrl: iUrl || vUrl,
+                            dims: getMediaDimensions(slide, !!vUrl),
                             filename: `${base}.${vUrl ? 'mp4' : 'jpg'}`,
                             thumbFilename: `${base}_thumb.jpg`
                         };
@@ -1860,6 +1901,7 @@
                             url: vUrl,
                             thumbUrl: iUrl,
                             previewUrl: iUrl || vUrl,
+                            dims: getMediaDimensions(activeItem, true),
                             filename: `${base}.mp4`,
                             thumbFilename: `${base}_thumb.jpg`
                         });
@@ -1867,10 +1909,12 @@
                     if (iUrl) {
                         entries.push({
                             isVideo: false,
+                            isThumb: !!vUrl,
                             label: vUrl ? '2 · THUMB' : '1 · IMG',
                             url: iUrl,
                             thumbUrl: iUrl,
                             previewUrl: iUrl,
+                            dims: getMediaDimensions(activeItem, false),
                             filename: vUrl ? `${base}_thumb.jpg` : `${base}.jpg`
                         });
                     }
@@ -2186,7 +2230,15 @@
                 right: 12px;
                 z-index: 9999;
                 display: flex;
-                gap: 6px;
+                align-items: center;
+                gap: 4px;
+                padding: 3px 6px;
+                background: rgba(18, 18, 22, 0.55);
+                backdrop-filter: blur(8px);
+                -webkit-backdrop-filter: blur(8px);
+                border: 1px solid rgba(255, 255, 255, 0.12);
+                border-radius: 999px;
+                box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
                 pointer-events: auto;
             }
             .ig-clean-bar.ig-clean-story {
@@ -2230,11 +2282,22 @@
                 position: fixed;
                 inset: 0;
                 z-index: 999999;
-                background: rgba(0, 0, 0, 0.78);
+                background: rgba(0, 0, 0, 0.72);
+                backdrop-filter: blur(8px);
+                -webkit-backdrop-filter: blur(8px);
                 display: flex;
                 align-items: center;
                 justify-content: center;
                 padding: 16px;
+                animation: igCleanBackdropIn 0.16s ease-out;
+            }
+            @keyframes igCleanBackdropIn {
+                from { opacity: 0; }
+                to { opacity: 1; }
+            }
+            @keyframes igCleanModalIn {
+                from { opacity: 0; transform: scale(0.96) translateY(6px); }
+                to { opacity: 1; transform: scale(1) translateY(0); }
             }
             .ig-clean-modal {
                 width: 100%;
@@ -2244,10 +2307,12 @@
                 color: #f5f5f5;
                 border: 1px solid #2e3036;
                 border-radius: 12px;
+                box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
                 display: flex;
                 flex-direction: column;
                 overflow: hidden;
                 font-family: system-ui, -apple-system, sans-serif;
+                animation: igCleanModalIn 0.18s cubic-bezier(0.16, 1, 0.3, 1);
             }
             .ig-clean-modal.ig-clean-modal-sm {
                 max-width: 360px;
@@ -2296,6 +2361,10 @@
                 background: #0095f6;
                 border-color: #0095f6;
             }
+            .ig-clean-modal-btn.primary:disabled {
+                opacity: 0.45;
+                cursor: not-allowed;
+            }
             .ig-clean-modal-grid {
                 padding: 14px;
                 overflow-y: auto;
@@ -2308,7 +2377,12 @@
                 background: #22242a;
                 border-radius: 8px;
                 overflow: hidden;
-                border: 1px solid #32353d;
+                border: 1.5px solid #32353d;
+                transition: border-color 0.15s ease, box-shadow 0.15s ease;
+            }
+            .ig-clean-card.is-selected {
+                border-color: #0095f6;
+                box-shadow: 0 0 0 1px rgba(0, 149, 246, 0.5), 0 4px 14px rgba(0, 149, 246, 0.22);
             }
             .ig-clean-card-cb {
                 position: absolute;
