@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IG Clean Downloader (HQ Media, Thumbnails, Avatars, EXIF & Picker)
 // @namespace    https://github.com/mandy321/ig-clean-downloader
-// @version      1.4.5
+// @version      1.5.0
 // @author       mandy321
 // @license      MIT
 // @description  Download or preview in a new tab the highest-quality Instagram posts, carousels, reels, stories, highlights, video thumbnails, and HD profile pictures, with thumbnail picker modal, EXIF injection, story tagged profiles, and native video controls.
@@ -29,28 +29,100 @@
 (function () {
     'use strict';
 
-    const IG_APP_ID = '936619743392459';
+    const IG_APP_ID_FALLBACK = '936619743392459';
     const ENABLE_EXIF = true;
-    const RESERVED_SEGMENTS = new Set(['audio', 'videos', 'comments', 'liked_by', 'explore', 'reels', 'reel', 'p']);
+    const MAX_INDEX_DEPTH = 36;
+    const HASTE_ALPHABET = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_';
+    const IG_SHORTCODE_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    const RESERVED_SEGMENTS = new Set([
+        'about', 'accounts', 'audio', 'challenge', 'comments', 'consent',
+        'developer', 'direct', 'directory', 'emails', 'explore', 'language',
+        'legal', 'liked_by', 'p', 'privacy', 'qr', 'reel', 'reels', 'stories',
+        'terms', 'videos', 'web', 'your_activity'
+    ]);
+
+    // GraphQL document IDs (Polaris Web)
+    const GQL_DOCS = {
+        POST: {
+            id: '39422285384081769',
+            name: 'PolarisPostRootQuery',
+            crn: 'comet.igweb.PolarisFeedRoute',
+            root: 'xdt_api__v1__media__shortcode__web_info'
+        },
+        STORIES: {
+            id: '29170422829314651',
+            name: 'PolarisStoriesV3ReelPageStandaloneQuery',
+            crn: 'comet.igweb.PolarisProfilePostsTabRoute',
+            root: 'xdt_api__v1__feed__reels_media'
+        },
+        HIGHLIGHTS: {
+            id: '29299425373007309',
+            name: 'PolarisStoriesV3HighlightsPageQuery',
+            crn: 'comet.igweb.PolarisProfilePostsTabRoute',
+            root: 'xdt_api__v1__feed__reels_media__connection'
+        },
+        PROFILE: {
+            id: '40158838120366999',
+            name: 'PolarisProfilePageContentQuery',
+            crn: 'comet.igweb.PolarisExploreRoute',
+            root: null
+        },
+        SEARCH: {
+            id: '27706427925724183',
+            name: 'PolarisSearchBoxRefetchableQuery',
+            crn: 'comet.igweb.PolarisExploreRoute',
+            root: 'xdt_api__v1__fbsearch__topsearch_connection'
+        }
+    };
+
     const mediaByCode = new Map();
     const mediaById = new Map();
     const userByName = new Map();
     const storyTrays = new Map();
+    const inFlightPosts = new Map();
+    const inFlightUsers = new Map();
+    const inFlightStories = new Map();
 
+    let cachedTokens = null;
     let savedVolume = typeof GM_getValue === 'function' ? GM_getValue('ig_clean_volume', 1) : 1;
+    const pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 
     // -------------------------------------------------------------------------
-    // 1. Media Extractors & Merging (Highest Quality Always)
+    // 1. Media Extractors, Quality Ranking & Safe Merging
     // -------------------------------------------------------------------------
+    function getStpLength(url) {
+        try {
+            const stp = new URL(url, location.origin).searchParams.get('stp');
+            return stp ? stp.length : 0;
+        } catch (_) {
+            return 0;
+        }
+    }
+
     function pickBestImage(item) {
         const candidates = item?.image_versions2?.candidates;
         if (Array.isArray(candidates) && candidates.length) {
-            const sorted = [...candidates]
-                .filter(c => c?.url)
-                .sort((a, b) => ((b.width || 0) * (b.height || 0)) - ((a.width || 0) * (a.height || 0)));
-            if (sorted[0]?.url) return sorted[0].url;
+            const valid = candidates.filter(c => c?.url);
+            if (valid.length) {
+                valid.sort((a, b) => {
+                    const areaDiff = ((b.width || 0) * (b.height || 0)) - ((a.width || 0) * (a.height || 0));
+                    if (areaDiff !== 0) return areaDiff;
+                    // On equal dimensions, prefer shorter/absent `stp` transform flags
+                    const aStp = getStpLength(a.url);
+                    const bStp = getStpLength(b.url);
+                    if (aStp !== bStp) return aStp - bStp;
+                    return 0;
+                });
+                return valid[0].url;
+            }
         }
-        return item?.display_url || item?.display_resources?.at(-1)?.src || null;
+        if (Array.isArray(item?.display_resources) && item.display_resources.length) {
+            const bestRes = [...item.display_resources]
+                .filter(r => r?.src)
+                .sort((a, b) => ((b.config_width || 0) * (b.config_height || 0)) - ((a.config_width || 0) * (a.config_height || 0)));
+            if (bestRes[0]?.src) return bestRes[0].src;
+        }
+        return item?.display_url || item?.display_uri || item?.thumbnail_src || null;
     }
 
     function pickBestVideoFromDash(manifestXml) {
@@ -82,7 +154,7 @@
         if (!item) return null;
         const versions = item.video_versions;
         if (Array.isArray(versions) && versions.length) {
-            const sorted = [...versions]
+            const sorted = versions
                 .filter(v => v?.url)
                 .sort((a, b) => ((b.width || 0) * (b.height || 0)) - ((a.width || 0) * (a.height || 0)));
             if (sorted[0]?.url) return sorted[0].url;
@@ -100,7 +172,7 @@
     function pickBestAvatar(user) {
         if (user?.hd_profile_pic_url_info?.url) return user.hd_profile_pic_url_info.url;
         if (Array.isArray(user?.hd_profile_pic_versions) && user.hd_profile_pic_versions.length) {
-            const sorted = [...user.hd_profile_pic_versions]
+            const sorted = user.hd_profile_pic_versions
                 .filter(v => v?.url)
                 .sort((a, b) => ((b.width || 0) * (b.height || 0)) - ((a.width || 0) * (a.height || 0)));
             if (sorted[0]?.url) return sorted[0].url;
@@ -108,95 +180,171 @@
         return user?.profile_pic_url_hd || user?.profile_pic_url || null;
     }
 
+    function hasUsableMedia(item) {
+        if (!item || typeof item !== 'object') return false;
+        if (Array.isArray(item.carousel_media) && item.carousel_media.some(hasUsableMedia)) return true;
+        return !!(pickBestVideo(item) || pickBestImage(item));
+    }
+
     function maxMediaArea(list) {
         if (!Array.isArray(list) || !list.length) return 0;
-        return Math.max(...list.map(c => (c?.width || 0) * (c?.height || 0)));
+        let max = 0;
+        for (const c of list) {
+            if (!c?.url) continue;
+            const area = (c.width || 0) * (c.height || 0);
+            if (area > max) max = area;
+        }
+        return max;
+    }
+
+    function hasValidCandidates(list) {
+        return Array.isArray(list) && list.some(c => !!c?.url);
     }
 
     function mergeMediaEntry(map, key, incoming) {
+        if (!hasUsableMedia(incoming)) return;
         const existing = map.get(key);
         if (!existing) {
             map.set(key, incoming);
             return;
         }
+
         const merged = { ...existing, ...incoming };
+
         const existingVidArea = maxMediaArea(existing.video_versions);
         const incomingVidArea = maxMediaArea(incoming.video_versions);
-        if (existingVidArea > incomingVidArea || (!incoming.video_versions?.length && existing.video_versions?.length)) {
+        if (!hasValidCandidates(incoming.video_versions) && hasValidCandidates(existing.video_versions)) {
+            merged.video_versions = existing.video_versions;
+        } else if (existingVidArea > incomingVidArea) {
             merged.video_versions = existing.video_versions;
         }
-        if (!incoming.video_url && existing.video_url) merged.video_url = existing.video_url;
-        if (!incoming.playable_url_quality_hd && existing.playable_url_quality_hd) merged.playable_url_quality_hd = existing.playable_url_quality_hd;
-        if (!incoming.video_dash_manifest && existing.video_dash_manifest) merged.video_dash_manifest = existing.video_dash_manifest;
-        if (!incoming.carousel_media?.length && existing.carousel_media?.length) merged.carousel_media = existing.carousel_media;
+
+        for (const field of ['video_url', 'playable_url_quality_hd', 'playable_url', 'video_dash_manifest', 'display_url', 'owner', 'user']) {
+            if (!incoming[field] && existing[field]) merged[field] = existing[field];
+        }
+
+        if ((!Array.isArray(incoming.carousel_media) || !incoming.carousel_media.length) && Array.isArray(existing.carousel_media) && existing.carousel_media.length) {
+            merged.carousel_media = existing.carousel_media;
+        }
 
         const existingImgArea = maxMediaArea(existing.image_versions2?.candidates);
         const incomingImgArea = maxMediaArea(incoming.image_versions2?.candidates);
-        if (
+        if (!hasValidCandidates(incoming.image_versions2?.candidates) && hasValidCandidates(existing.image_versions2?.candidates)) {
+            merged.image_versions2 = existing.image_versions2;
+        } else if (
             existingImgArea > incomingImgArea ||
             (existingImgArea === incomingImgArea && (existing.image_versions2?.candidates?.length || 0) > (incoming.image_versions2?.candidates?.length || 0))
         ) {
             merged.image_versions2 = existing.image_versions2;
         }
+
         map.set(key, merged);
     }
 
-    function indexMediaObject(obj, depth = 0, seen = new WeakSet()) {
-        if (!obj || typeof obj !== 'object' || depth > 14) return;
-        if (seen.has(obj)) return;
-        seen.add(obj);
+    function indexMediaObject(root, maxDepth = MAX_INDEX_DEPTH, sharedSeen = null) {
+        if (!root || typeof root !== 'object') return;
+        const seen = sharedSeen || new WeakSet();
+        const stack = [[root, 0]];
 
-        if (obj.username && (obj.hd_profile_pic_url_info || obj.hd_profile_pic_versions || obj.profile_pic_url_hd || obj.profile_pic_url)) {
-            userByName.set(String(obj.username).toLowerCase(), obj);
-        }
+        while (stack.length) {
+            const [obj, depth] = stack.pop();
+            if (!obj || typeof obj !== 'object' || depth > maxDepth) continue;
+            if (seen.has(obj)) continue;
+            seen.add(obj);
 
-        if (Array.isArray(obj.items) && obj.items.length > 0 && (obj.id || obj.user?.username)) {
-            const trayKey = obj.id ? String(obj.id) : null;
-            const uname = obj.user?.username ? String(obj.user.username).toLowerCase() : null;
-            if (trayKey) storyTrays.set(trayKey, obj.items);
-            if (uname) storyTrays.set(uname, obj.items);
-        }
+            if (obj.username && (obj.hd_profile_pic_url_info?.url || obj.hd_profile_pic_versions?.length || obj.profile_pic_url_hd || obj.profile_pic_url)) {
+                const uname = String(obj.username).toLowerCase();
+                const prev = userByName.get(uname);
+                userByName.set(uname, prev ? { ...prev, ...obj } : obj);
+            }
 
-        if (obj.image_versions2 || obj.video_versions || obj.carousel_media || obj.display_url || obj.video_url || obj.playable_url_quality_hd || obj.video_dash_manifest) {
-            const code = obj.code || obj.shortcode;
-            const id = obj.pk ? String(obj.pk) : (obj.id ? String(obj.id).split('_')[0] : null);
-            if (code) mergeMediaEntry(mediaByCode, code, obj);
-            if (id) mergeMediaEntry(mediaById, id, obj);
+            if (Array.isArray(obj.items) && obj.items.length > 0 && (obj.id || obj.user?.username)) {
+                const validItems = obj.items.filter(hasUsableMedia);
+                if (validItems.length) {
+                    const trayKey = obj.id ? String(obj.id) : null;
+                    const uname = obj.user?.username ? String(obj.user.username).toLowerCase() : null;
+                    if (trayKey) storyTrays.set(trayKey, validItems);
+                    if (uname) storyTrays.set(uname, validItems);
+                }
+            }
 
-            if (Array.isArray(obj.carousel_media)) {
-                obj.carousel_media.forEach(slide => indexMediaObject(slide, depth + 1, seen));
+            if (hasUsableMedia(obj)) {
+                const code = obj.code || obj.shortcode;
+                const id = obj.pk ? String(obj.pk) : (obj.id ? String(obj.id).split('_')[0] : null);
+                if (code) mergeMediaEntry(mediaByCode, code, obj);
+                if (id) mergeMediaEntry(mediaById, id, obj);
+            }
+
+            if (Array.isArray(obj)) {
+                for (let i = obj.length - 1; i >= 0; i--) {
+                    const item = obj[i];
+                    if (item && typeof item === 'object') stack.push([item, depth + 1]);
+                }
+            } else {
+                const keys = Object.keys(obj);
+                for (let i = keys.length - 1; i >= 0; i--) {
+                    const key = keys[i];
+                    if (key === 'return' || key === 'child' || key === 'sibling' || key === '_owner' || key === 'stateNode' || key.startsWith('__react')) {
+                        continue;
+                    }
+                    const val = obj[key];
+                    if (val && typeof val === 'object') stack.push([val, depth + 1]);
+                }
             }
         }
+    }
 
-        if (Array.isArray(obj)) {
-            for (const item of obj) indexMediaObject(item, depth + 1, seen);
-        } else {
-            for (const key of Object.keys(obj)) {
-                if (key === 'return' || key === 'child' || key === 'sibling' || key === '_owner' || key === 'stateNode') continue;
-                const val = obj[key];
-                if (val && typeof val === 'object') indexMediaObject(val, depth + 1, seen);
+    function parseJsonPayloads(text) {
+        if (!text || typeof text !== 'string') return [];
+        let cleaned = text.trim();
+        if (cleaned.startsWith('for (;;);')) cleaned = cleaned.slice(9).trim();
+        if (!cleaned || (cleaned[0] !== '{' && cleaned[0] !== '[')) return [];
+
+        try {
+            return [JSON.parse(cleaned)];
+        } catch (_) {
+            // Instagram GraphQL streaming responses often emit newline-delimited JSON objects
+            const results = [];
+            for (const line of cleaned.split(/\r?\n/)) {
+                const trimmed = line.trim();
+                if (!trimmed || (trimmed[0] !== '{' && trimmed[0] !== '[')) continue;
+                try {
+                    results.push(JSON.parse(trimmed));
+                } catch (_) {}
             }
+            return results;
         }
     }
 
     function safeParseAndIndex(text) {
-        if (!text || typeof text !== 'string') return;
-        const cleaned = text.startsWith('for (;;);') ? text.slice(9) : text;
-        if (!cleaned.startsWith('{') && !cleaned.startsWith('[')) return;
-        try {
-            indexMediaObject(JSON.parse(cleaned));
-        } catch (_) {}
+        const payloads = parseJsonPayloads(text);
+        for (const p of payloads) indexMediaObject(p);
+        return payloads;
     }
 
-    const pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+    // -------------------------------------------------------------------------
+    // 2. Network Hooks & Embedded SSR Scanner (Relative + Streaming Safe)
+    // -------------------------------------------------------------------------
+    function resolveRequestUrl(input) {
+        if (typeof input === 'string') return input;
+        if (input && typeof input === 'object') return input.url || input.href || '';
+        return '';
+    }
+
+    function isIgApiUrl(url) {
+        if (!url || url.includes('logging_client_events') || url.includes('/ajax/bz')) return false;
+        const isIgOriginOrRelative = url.startsWith('/') || url.includes('instagram.com');
+        if (!isIgOriginOrRelative) return false;
+        return url.includes('graphql') || url.includes('/api/v1/');
+    }
 
     const origFetch = pageWin.fetch;
     if (typeof origFetch === 'function') {
         pageWin.fetch = async function (...args) {
             const res = await origFetch.apply(this, args);
             try {
-                const url = typeof args[0] === 'string' ? args[0] : args[0]?.url || '';
-                if (url.includes('instagram.com') && (url.includes('graphql') || url.includes('/api/v1/'))) {
+                const url = resolveRequestUrl(args[0]);
+                if (isIgApiUrl(url)) {
                     res.clone().text().then(safeParseAndIndex).catch(() => {});
                 }
             } catch (_) {}
@@ -206,14 +354,14 @@
 
     const origOpen = pageWin.XMLHttpRequest.prototype.open;
     const origSend = pageWin.XMLHttpRequest.prototype.send;
-    pageWin.XMLHttpRequest.prototype.open = function (method, url) {
-        this._igUrl = url || '';
+    pageWin.XMLHttpRequest.prototype.open = function (_method, url) {
+        this._igUrl = typeof url === 'string' ? url : '';
         return origOpen.apply(this, arguments);
     };
     pageWin.XMLHttpRequest.prototype.send = function () {
         this.addEventListener('load', function () {
             try {
-                if (this._igUrl && (this._igUrl.includes('graphql') || this._igUrl.includes('/api/v1/'))) {
+                if (isIgApiUrl(this._igUrl)) {
                     safeParseAndIndex(this.responseText);
                 }
             } catch (_) {}
@@ -222,37 +370,768 @@
     };
 
     function scanEmbeddedScripts() {
+        let scannedAny = false;
         document.querySelectorAll('script[type="application/json"]').forEach(s => {
             if (s.dataset.igScanned) return;
             s.dataset.igScanned = '1';
+            scannedAny = true;
             safeParseAndIndex(s.textContent);
         });
+        if (scannedAny) cachedTokens = null;
     }
 
     // -------------------------------------------------------------------------
-    // 2. React Fiber Extraction (Zero Network Calls)
+    // 3. Instagram Web GraphQL Client + Legacy REST Fallbacks
     // -------------------------------------------------------------------------
+    function getCookie(name) {
+        const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const m = document.cookie.match(new RegExp(`(?:^|; )${escaped}=([^;]*)`));
+        return m ? decodeURIComponent(m[1]) : '';
+    }
+
+    function findConfigNode(root, targetName) {
+        const stack = [root];
+        while (stack.length) {
+            const node = stack.pop();
+            if (Array.isArray(node)) {
+                if (node[0] === targetName && node.length >= 3 && node[2] && typeof node[2] === 'object' && !Array.isArray(node[2])) {
+                    return node[2];
+                }
+                for (let i = node.length - 1; i >= 0; i--) {
+                    if (node[i] && typeof node[i] === 'object') stack.push(node[i]);
+                }
+            } else if (node && typeof node === 'object') {
+                const vals = Object.values(node);
+                for (let i = vals.length - 1; i >= 0; i--) {
+                    if (vals[i] && typeof vals[i] === 'object') stack.push(vals[i]);
+                }
+            }
+        }
+        return null;
+    }
+
+    function encodeHasteBitMap(indexes) {
+        const bits = [];
+        for (const index of indexes) {
+            if (Number.isInteger(index) && index >= 0) bits[index] = 1;
+        }
+        if (!bits.length) return '';
+
+        const gamma = (num) => {
+            const bin = num.toString(2);
+            return '0'.repeat(bin.length - 1) + bin;
+        };
+
+        let lastValue = bits[0] || 0;
+        let runLength = 1;
+        let output = String(lastValue);
+        for (let i = 1; i < bits.length; i++) {
+            const val = bits[i] || 0;
+            if (val === lastValue) {
+                runLength++;
+            } else {
+                output += gamma(runLength);
+                lastValue = val;
+                runLength = 1;
+            }
+        }
+        output += gamma(runLength);
+
+        const chunks = (output + '00000').match(/[01]{6}/g) || [];
+        return chunks.map(c => HASTE_ALPHABET[parseInt(c, 2)]).join('');
+    }
+
+    function parseHasteIndexes(val) {
+        if (typeof val !== 'string' || val[0] !== ':') return [];
+        return val.slice(1).split(',').map(x => parseInt(x, 10)).filter(Number.isInteger);
+    }
+
+    function getWebTokens(forceRefresh = false) {
+        if (cachedTokens && !forceRefresh && cachedTokens.fbDtsg && cachedTokens.lsd) {
+            return cachedTokens;
+        }
+
+        let appId = null;
+        let lsd = null;
+        let fbDtsg = null;
+        let bloksVersion = null;
+        let siteData = null;
+
+        const dynIndexes = new Set();
+        const hasteIndexes = { __csr: new Set(), __hsdp: new Set(), __hblp: new Set(), __sjsp: new Set() };
+        const resources = [];
+        let csrOn = true;
+
+        const addHaste = (name, idx) => {
+            if (!hasteIndexes[name]) hasteIndexes[name] = new Set();
+            hasteIndexes[name].add(idx);
+        };
+
+        document.querySelectorAll('script[type="application/json"]').forEach(script => {
+            const text = script.textContent || '';
+            if (!text) return;
+
+            if (!appId) {
+                const m = text.match(/"APP_ID":"(\d+)"/i);
+                if (m) appId = m[1];
+            }
+            if (!lsd) {
+                const m = text.match(/\["LSD",\[\],\{"token":"([^"]+)"\}/i);
+                if (m) lsd = m[1];
+            }
+            if (!fbDtsg) {
+                const m = text.match(/"DTSGInitialData",\[\],\{"token":"([^"]+)"\}/i);
+                if (m) fbDtsg = m[1];
+            }
+            if (!bloksVersion) {
+                const m = text.match(/"WebBloksVersioningID",\[\],\{"versioningID":"([^"]+)"\}/i);
+                if (m) bloksVersion = m[1];
+            }
+
+            if (script.hasAttribute('data-sjs')) {
+                try {
+                    const parsed = JSON.parse(text);
+                    if (!siteData && text.includes('"SiteData"')) {
+                        siteData = findConfigNode(parsed, 'SiteData');
+                    }
+
+                    const stack = [parsed];
+                    while (stack.length) {
+                        const node = stack.pop();
+                        if (Array.isArray(node)) {
+                            if (node[0] === 'AsyncData' && node[1] === 'resolve') continue;
+                            if (node[0] === 'BootloaderConfig' && node[2] && typeof node[2] === 'object' && 'csrOn' in node[2]) {
+                                csrOn = !!node[2].csrOn;
+                            }
+                            for (let i = node.length - 1; i >= 0; i--) {
+                                if (node[i] && typeof node[i] === 'object') stack.push(node[i]);
+                            }
+                            continue;
+                        }
+                        if (!node || typeof node !== 'object') continue;
+
+                        if (Array.isArray(node.define) && node.define.every(e => Array.isArray(e) && typeof e[0] === 'string')) {
+                            for (const entry of node.define) {
+                                if (Number.isInteger(entry[3]) && entry[3] >= 0) dynIndexes.add(entry[3]);
+                            }
+                        }
+                        if (typeof node.phd2_indexes === 'string') {
+                            parseHasteIndexes(node.phd2_indexes).forEach(i => addHaste('__sjsp', i));
+                        }
+                        if (node.indexUpgrades && typeof node.indexUpgrades === 'object') {
+                            for (const [k, v] of Object.entries(node.indexUpgrades)) {
+                                parseHasteIndexes(v).forEach(i => addHaste(k, i));
+                            }
+                        }
+                        if (node.rsrcMap && typeof node.rsrcMap === 'object') {
+                            resources.push(...Object.values(node.rsrcMap));
+                        }
+                        for (const val of Object.values(node)) {
+                            if (val && typeof val === 'object') stack.push(val);
+                        }
+                    }
+                } catch (_) {}
+            }
+        });
+
+        // Meta / Comet runtime fallbacks if SSR script tags were stripped or rotated
+        try {
+            if (!fbDtsg && typeof pageWin.require === 'function') {
+                fbDtsg = pageWin.require('DTSGInitialData')?.token || null;
+            }
+            if (!lsd && typeof pageWin.require === 'function') {
+                lsd = pageWin.require('LSD')?.token || null;
+            }
+        } catch (_) {}
+
+        if (!fbDtsg) fbDtsg = document.querySelector('input[name="fb_dtsg"]')?.value || '';
+        if (!lsd) lsd = document.querySelector('input[name="lsd"]')?.value || '';
+
+        document.querySelectorAll('script[data-bootloader-hash], link[data-bootloader-hash]').forEach(el => {
+            const c = el.getAttribute('data-c');
+            resources.push({
+                type: el.tagName === 'LINK' ? 'css' : 'js',
+                p: el.getAttribute('data-p'),
+                c: c === '1' ? 1 : (c === '2' ? 2 : 0)
+            });
+        });
+
+        if (csrOn) {
+            for (const r of resources) {
+                if (!r || r.type === 'async' || r.type === 'csr' || r.p == null || !r.c) continue;
+                parseHasteIndexes(r.p).forEach(i => {
+                    if (i !== 0) addHaste('__csr', i);
+                });
+            }
+        }
+
+        const hasteParams = {};
+        const dyn = encodeHasteBitMap(dynIndexes);
+        if (dyn) hasteParams.__dyn = dyn;
+        for (const [k, set] of Object.entries(hasteIndexes)) {
+            const enc = encodeHasteBitMap(set);
+            if (enc) hasteParams[k] = enc;
+        }
+
+        let jazoest = '';
+        if (fbDtsg) {
+            let sum = 0;
+            for (let i = 0; i < fbDtsg.length; i++) sum += fbDtsg.charCodeAt(i);
+            jazoest = `2${sum}`;
+        }
+
+        cachedTokens = {
+            appId: appId || IG_APP_ID_FALLBACK,
+            lsd: lsd || '',
+            fbDtsg: fbDtsg || '',
+            bloksVersion: bloksVersion || '',
+            siteData,
+            hasteParams,
+            jazoest
+        };
+        return cachedTokens;
+    }
+
+    function rand6() {
+        return Math.floor(Math.random() * (2 ** 31)).toString(36).padStart(6, '0');
+    }
+
+    function getIgHeaders() {
+        const tokens = getWebTokens();
+        const headers = { 'x-ig-app-id': tokens.appId || IG_APP_ID_FALLBACK };
+        const csrf = getCookie('csrftoken');
+        if (csrf) headers['x-csrftoken'] = csrf;
+        return headers;
+    }
+
+    async function postGraphQLQuery(doc, variables) {
+        const tokens = getWebTokens();
+        const site = tokens.siteData || {};
+
+        const params = {
+            av: getCookie('ds_user_id') || '0',
+            fb_api_caller_class: 'RelayModern',
+            fb_api_req_friendly_name: doc.name,
+            server_timestamps: 'true',
+            doc_id: doc.id,
+            lsd: tokens.lsd,
+            fb_dtsg: tokens.fbDtsg,
+            __hs: site.haste_session || '',
+            __hsi: site.hsi || '',
+            __rev: site.client_revision || '',
+            __spin_r: site.__spin_r || '',
+            __spin_b: site.__spin_b || '',
+            __spin_t: site.__spin_t || '',
+            __comet_req: site.comet_env ?? '',
+            ...tokens.hasteParams,
+            __ccg: 'EXCELLENT',
+            dpr: String(window.devicePixelRatio || 2),
+            jazoest: tokens.jazoest,
+            __user: '0',
+            __a: '1',
+            __d: 'www',
+            __req: '1',
+            __s: `${rand6()}:${rand6()}:${rand6()}`,
+            variables: JSON.stringify(variables)
+        };
+        if (doc.crn) params.__crn = doc.crn;
+
+        const headers = {
+            'x-ig-app-id': tokens.appId || IG_APP_ID_FALLBACK,
+            'x-csrftoken': getCookie('csrftoken') || '',
+            'x-fb-friendly-name': doc.name,
+            'x-fb-lsd': tokens.lsd,
+            'x-asbd-id': '359341'
+        };
+        if (tokens.bloksVersion) headers['x-bloks-version-id'] = tokens.bloksVersion;
+        if (doc.root) headers['x-root-field-name'] = doc.root;
+
+        const formData = new FormData();
+        for (const [k, v] of Object.entries(params)) {
+            formData.append(k, String(v ?? ''));
+        }
+
+        let responseText = null;
+        let fetchAttemptedOk = false;
+        if (typeof origFetch === 'function') {
+            try {
+                const res = await origFetch.call(pageWin, '/graphql/query', {
+                    method: 'POST',
+                    credentials: 'include',
+                    headers,
+                    body: formData
+                });
+                fetchAttemptedOk = true;
+                if (res.ok) responseText = await res.text();
+            } catch (_) {}
+        }
+
+        if (!fetchAttemptedOk && !responseText && typeof GM_xmlhttpRequest === 'function') {
+            const urlEncoded = new URLSearchParams();
+            for (const [k, v] of Object.entries(params)) urlEncoded.append(k, String(v ?? ''));
+            responseText = await new Promise((resolve) => {
+                GM_xmlhttpRequest({
+                    method: 'POST',
+                    url: `${location.origin}/graphql/query`,
+                    headers: { ...headers, 'Content-Type': 'application/x-www-form-urlencoded' },
+                    data: urlEncoded.toString(),
+                    timeout: 8000,
+                    onload: (r) => resolve(r.status >= 200 && r.status < 300 ? r.responseText : null),
+                    onerror: () => resolve(null),
+                    ontimeout: () => resolve(null)
+                });
+            });
+        }
+
+        if (!responseText) return null;
+        const payloads = safeParseAndIndex(responseText);
+        return payloads.find(p => p?.data) || payloads[0] || null;
+    }
+
+    function shortcodeToId(shortcode) {
+        if (!shortcode || typeof shortcode !== 'string') return null;
+        let clean = shortcode.trim();
+        if (clean.length > 28) clean = clean.slice(0, clean.length - 28);
+        if (!clean) return null;
+
+        let id = 0n;
+        for (const ch of clean) {
+            const idx = IG_SHORTCODE_ALPHABET.indexOf(ch);
+            if (idx === -1) return null;
+            id = id * 64n + BigInt(idx);
+        }
+        return id.toString();
+    }
+
+    async function fetchMediaInfoSmart(shortcode) {
+        if (!shortcode) return null;
+        if (inFlightPosts.has(shortcode)) return inFlightPosts.get(shortcode);
+
+        const task = (async () => {
+            const fetcher = typeof origFetch === 'function' ? (...a) => origFetch.apply(pageWin, a) : pageWin.fetch.bind(pageWin);
+
+            // 1. Primary: Modern PolarisPostRootQuery GraphQL endpoint (works on homepage feed, reels, carousels)
+            try {
+                const gql = await postGraphQLQuery(GQL_DOCS.POST, {
+                    shortcode,
+                    __relay_internal__pv__PolarisShortDramaEnabledrelayprovider: true,
+                    __relay_internal__pv__PolarisThreadsStyleCommentsEnabledrelayprovider: false,
+                    __relay_internal__pv__PolarisMultiCaptionCarouselEnabledrelayprovider: true
+                });
+                const gqlItem =
+                    gql?.data?.xdt_api__v1__media__shortcode__web_info?.items?.[0] ||
+                    gql?.data?.shortcode_media ||
+                    null;
+                if (gqlItem && hasUsableMedia(gqlItem)) {
+                    indexMediaObject(gqlItem);
+                    return mediaByCode.get(shortcode) || gqlItem;
+                }
+            } catch (_) {}
+
+            // 2. Secondary: REST /api/v1/media/{mediaId}/info/
+            const mediaId = shortcodeToId(shortcode);
+            if (mediaId) {
+                try {
+                    const res = await fetcher(`/api/v1/media/${mediaId}/info/`, {
+                        credentials: 'include',
+                        headers: getIgHeaders()
+                    });
+                    if (res.ok) {
+                        const data = await res.json();
+                        indexMediaObject(data);
+                        const found = data?.items?.[0] || mediaByCode.get(shortcode) || mediaById.get(mediaId);
+                        if (hasUsableMedia(found)) return found;
+                    }
+                } catch (_) {}
+            }
+
+            // 3. Tertiary: Fetch permalink HTML and extract embedded SSR JSON (immune to doc_id rotation)
+            try {
+                const res = await fetcher(`/p/${encodeURIComponent(shortcode)}/`, {
+                    credentials: 'include',
+                    headers: { Accept: 'text/html' }
+                });
+                if (res.ok) {
+                    const html = await res.text();
+                    const doc = new DOMParser().parseFromString(html, 'text/html');
+                    doc.querySelectorAll('script[type="application/json"]').forEach(s => safeParseAndIndex(s.textContent));
+                    const hit = mediaByCode.get(shortcode) || (mediaId ? mediaById.get(mediaId) : null);
+                    if (hasUsableMedia(hit)) return hit;
+                }
+            } catch (_) {}
+
+            return mediaByCode.get(shortcode) || null;
+        })();
+
+        inFlightPosts.set(shortcode, task);
+        try {
+            return await task;
+        } finally {
+            inFlightPosts.delete(shortcode);
+        }
+    }
+
+    async function fetchUserIdFromProfileHtml(username) {
+        const fetcher = typeof origFetch === 'function' ? (...a) => origFetch.apply(pageWin, a) : pageWin.fetch.bind(pageWin);
+        try {
+            const res = await fetcher(`/${encodeURIComponent(username)}/`, {
+                credentials: 'include',
+                headers: { Accept: 'text/html' }
+            });
+            if (!res.ok) return null;
+            const html = await res.text();
+            const doc = new DOMParser().parseFromString(html, 'text/html');
+            doc.querySelectorAll('script[type="application/json"]').forEach(s => safeParseAndIndex(s.textContent));
+            const cached = userByName.get(username.toLowerCase());
+            if (cached?.id || cached?.pk) return cached;
+
+            const patterns = [
+                /"profile_id"\s*:\s*"?(\d+)"?/,
+                /"(?:logging_page_id|page_id)"\s*:\s*"profilePage_(\d+)"/,
+                /"profilePage_(\d+)"/
+            ];
+            for (const p of patterns) {
+                const m = html.match(p);
+                if (m?.[1]) return { id: m[1], pk: m[1], username };
+            }
+            const metaId = doc.querySelector('meta[property="instapp:owner_user_id"]')?.getAttribute('content');
+            if (/^\d+$/.test(metaId || '')) return { id: metaId, pk: metaId, username };
+        } catch (_) {}
+        return null;
+    }
+
+    async function fetchUserProfileSmart(username) {
+        if (!username) return null;
+        const key = username.toLowerCase();
+        if (inFlightUsers.has(key)) return inFlightUsers.get(key);
+
+        const task = (async () => {
+            const fetcher = typeof origFetch === 'function' ? (...a) => origFetch.apply(pageWin, a) : pageWin.fetch.bind(pageWin);
+
+            let user = userByName.get(key) || null;
+            let userId = user?.id || user?.pk || null;
+
+            if (!userId) {
+                try {
+                    const res = await fetcher(`/api/v1/users/web_profile_info/?username=${encodeURIComponent(username)}`, {
+                        credentials: 'include',
+                        headers: getIgHeaders()
+                    });
+                    if (res.ok) {
+                        const data = await res.json();
+                        if (data?.data?.user) {
+                            user = data.data.user;
+                            indexMediaObject(user);
+                            userId = user.id || user.pk;
+                        }
+                    }
+                } catch (_) {}
+            }
+
+            if (!userId) {
+                const htmlUser = await fetchUserIdFromProfileHtml(username);
+                if (htmlUser) {
+                    user = user ? { ...htmlUser, ...user } : htmlUser;
+                    userId = htmlUser.id || htmlUser.pk;
+                }
+            }
+
+            if (!userId) {
+                try {
+                    const gql = await postGraphQLQuery(GQL_DOCS.SEARCH, {
+                        data: {
+                            context: 'blended',
+                            include_reel: 'true',
+                            query: key,
+                            rank_token: '',
+                            search_surface: 'web_top_search'
+                        },
+                        hasQuery: true
+                    });
+                    const users = gql?.data?.xdt_api__v1__fbsearch__topsearch_connection?.users || [];
+                    const match = users.find(u => u?.user?.username?.toLowerCase() === key) || users[0];
+                    if (match?.user) {
+                        user = match.user;
+                        indexMediaObject(user);
+                        userId = user.pk || user.id;
+                    }
+                } catch (_) {}
+            }
+
+            if (userId && !user?.hd_profile_pic_url_info?.url) {
+                try {
+                    const gqlProfile = await postGraphQLQuery(GQL_DOCS.PROFILE, {
+                        enable_integrity_filters: true,
+                        id: String(userId),
+                        __relay_internal__pv__PolarisCannesGuardianExperienceEnabledrelayprovider: true,
+                        __relay_internal__pv__PolarisCASB976ProfileEnabledrelayprovider: false,
+                        __relay_internal__pv__PolarisProfileInformTreatmentBannerEnabledrelayprovider: false,
+                        __relay_internal__pv__PolarisWebSchoolsEnabledrelayprovider: false,
+                        __relay_internal__pv__PolarisProfileRingsGradientEnabledrelayprovider: true,
+                        __relay_internal__pv__PolarisRepostsConsumptionEnabledrelayprovider: true,
+                        __relay_internal__pv__PolarisShortDramaEnabledrelayprovider: true
+                    });
+                    const gqlUser = gqlProfile?.data?.user;
+                    if (gqlUser) {
+                        indexMediaObject(gqlUser);
+                        return { ...user, ...gqlUser };
+                    }
+                } catch (_) {}
+
+                try {
+                    const infoRes = await fetcher(`/api/v1/users/${userId}/info/`, {
+                        credentials: 'include',
+                        headers: getIgHeaders()
+                    });
+                    if (infoRes.ok) {
+                        const infoJson = await infoRes.json();
+                        if (infoJson?.user) {
+                            indexMediaObject(infoJson.user);
+                            return { ...user, ...infoJson.user };
+                        }
+                    }
+                } catch (_) {}
+            }
+
+            return user;
+        })();
+
+        inFlightUsers.set(key, task);
+        try {
+            return await task;
+        } finally {
+            inFlightUsers.delete(key);
+        }
+    }
+
+    async function fetchStoryTraySmart(reelIdOrUsername) {
+        if (!reelIdOrUsername) return null;
+        const key = String(reelIdOrUsername).toLowerCase();
+        if (inFlightStories.has(key)) return inFlightStories.get(key);
+
+        const task = (async () => {
+            const fetcher = typeof origFetch === 'function' ? (...a) => origFetch.apply(pageWin, a) : pageWin.fetch.bind(pageWin);
+            let reelId = String(reelIdOrUsername);
+            const isHighlight = reelId.startsWith('highlight:');
+
+            if (!isHighlight && !/^\d+$/.test(reelId)) {
+                const user = userByName.get(key) || await fetchUserProfileSmart(reelId);
+                reelId = user?.id || user?.pk ? String(user.id || user.pk) : '';
+            }
+            if (!reelId) return null;
+
+            // 1. Primary: Modern Polaris GraphQL endpoints for Highlights / Stories
+            try {
+                if (isHighlight) {
+                    const gql = await postGraphQLQuery(GQL_DOCS.HIGHLIGHTS, {
+                        initial_reel_id: reelId,
+                        reel_ids: [reelId],
+                        first: 999,
+                        last: 0,
+                        __relay_internal__pv__PolarisCommunityNoteStoriesLabelEnabledrelayprovider: true
+                    });
+                    const items = gql?.data?.xdt_api__v1__feed__reels_media__connection?.edges?.[0]?.node?.items;
+                    if (Array.isArray(items) && items.length) return items;
+                } else {
+                    const gql = await postGraphQLQuery(GQL_DOCS.STORIES, {
+                        reel_ids_arr: [reelId],
+                        __relay_internal__pv__PolarisCommunityNoteStoriesLabelEnabledrelayprovider: true
+                    });
+                    const items = gql?.data?.xdt_api__v1__feed__reels_media?.reels_media?.[0]?.items;
+                    if (Array.isArray(items) && items.length) return items;
+                }
+            } catch (_) {}
+
+            // 2. Fallback: REST /api/v1/feed/reels_media/
+            try {
+                const res = await fetcher(`/api/v1/feed/reels_media/?reel_ids=${encodeURIComponent(reelId)}`, {
+                    credentials: 'include',
+                    headers: getIgHeaders()
+                });
+                if (res.ok) {
+                    const data = await res.json();
+                    indexMediaObject(data);
+                    const tray = data?.reels?.[reelId]?.items || data?.reels_media?.[0]?.items || null;
+                    if (Array.isArray(tray) && tray.length) return tray;
+                }
+            } catch (_) {}
+
+            return null;
+        })();
+
+        inFlightStories.set(key, task);
+        try {
+            return await task;
+        } finally {
+            inFlightStories.delete(key);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. DOM Scoping, Carousel Slides, React Fiber & Story Item Resolution
+    // -------------------------------------------------------------------------
+    function isValidShortcode(code) {
+        return !!code && !RESERVED_SEGMENTS.has(code.toLowerCase()) && /^[A-Za-z0-9_-]{6,}$/.test(code);
+    }
+
+    function extractShortcodeFromHref(href) {
+        if (!href || typeof href !== 'string' || href.includes('/reels/audio/')) return null;
+        const m = href.match(/\/(?:p|reel|reels)\/([^/?#]+)/);
+        return isValidShortcode(m?.[1]) ? m[1] : null;
+    }
+
+    function getShortcodeFromContainer(container) {
+        if (container) {
+            const links = container.querySelectorAll('a[href*="/p/"], a[href*="/reel/"], a[href*="/reels/"]');
+            for (const a of links) {
+                const code = extractShortcodeFromHref(a.getAttribute('href') || '');
+                if (code) return code;
+            }
+        }
+        return extractShortcodeFromHref(location.pathname);
+    }
+
+    function getPostImages(container) {
+        if (!container) return [];
+        return [...container.querySelectorAll('img')].filter(img => {
+            if (img.closest('header')) return false;
+            const link = img.closest('a[href]');
+            if (link) {
+                const rawHref = link.getAttribute('href') || '';
+                let pathname = rawHref;
+                try {
+                    pathname = new URL(rawHref, location.origin).pathname;
+                } catch (_) {}
+                if (pathname.startsWith('/') && !/^\/(?:[^/]+\/)?(?:p|reel|reels|explore)\//.test(pathname)) return false;
+            }
+            const alt = (img.getAttribute('alt') || '').toLowerCase();
+            if (alt.includes('profile picture') || alt.includes('profil') || alt.includes('avatar')) return false;
+
+            const src = img.getAttribute('src') || img.currentSrc || '';
+            if (!src || src.startsWith('data:')) return false;
+            if (/_[sp](\d+)x\1(?!\d)|\/s(?:64x64|100x100|150x150|320x320)\//.test(src)) return false;
+
+            const r = img.getBoundingClientRect();
+            if (r.width > 0 && r.width <= 80 && r.height > 0 && r.height <= 80) return false;
+            if (img.naturalWidth > 0 && img.naturalWidth <= 64) return false;
+            if (img.naturalHeight > 0 && img.naturalHeight <= 64) return false;
+            return true;
+        });
+    }
+
+    function getCarouselInfo(container) {
+        if (!container) return { ul: null, slides: [] };
+        const uls = [...container.querySelectorAll('ul')].filter(u => u.children.length > 0);
+        for (const ul of uls) {
+            const slides = [...ul.children].filter(li => {
+                const w = li.getBoundingClientRect().width;
+                return w > 64 && (li.querySelector('img, video') || li.getAttribute('class'));
+            });
+            if (slides.length > 0) return { ul, slides };
+        }
+        return { ul: null, slides: [] };
+    }
+
+    function getVisibleSlideIndex(container) {
+        const imgIdx = new URLSearchParams(location.search).get('img_index');
+        if (imgIdx && /^\d+$/.test(imgIdx)) return Math.max(0, parseInt(imgIdx, 10) - 1);
+
+        const { ul, slides } = getCarouselInfo(container);
+        if (!ul || slides.length === 0) return 0;
+
+        let slideWidth = 0;
+        for (const li of slides) {
+            const w = li.getBoundingClientRect().width;
+            if (w > 64) {
+                slideWidth = w;
+                break;
+            }
+        }
+
+        const vpRect = ul.parentElement?.getBoundingClientRect() || container.getBoundingClientRect();
+        const vpCenter = (vpRect.left + vpRect.right) / 2;
+
+        let closest = slides[0];
+        let minDist = Infinity;
+        slides.forEach((li) => {
+            const r = li.getBoundingClientRect();
+            if (r.width === 0) return;
+            const dist = Math.abs(((r.left + r.right) / 2) - vpCenter);
+            if (dist < minDist) {
+                minDist = dist;
+                closest = li;
+            }
+        });
+
+        // Virtualized carousels shift slides with inline `translateX(Npx)`; read true index from offset
+        const style = closest.getAttribute('style') || '';
+        const divisor = closest.getBoundingClientRect().width || slideWidth || vpRect.width;
+        if (style.includes('translateX') && divisor > 0) {
+            const m = style.match(/translateX\(([^p]+)px\)/);
+            if (m?.[1]) {
+                const idx = Math.round(parseFloat(m[1]) / divisor);
+                if (idx >= 0) return idx;
+            }
+        }
+
+        const domIdx = slides.indexOf(closest);
+        return domIdx >= 0 ? domIdx : 0;
+    }
+
+    function getActiveSlideScope(container) {
+        const { ul, slides } = getCarouselInfo(container);
+        if (!ul || slides.length <= 1) return container;
+
+        const vpRect = ul.parentElement?.getBoundingClientRect() || container.getBoundingClientRect();
+        const vpCenter = (vpRect.left + vpRect.right) / 2;
+        let closest = slides[0];
+        let minDist = Infinity;
+        for (const li of slides) {
+            const r = li.getBoundingClientRect();
+            if (r.width === 0) continue;
+            const dist = Math.abs(((r.left + r.right) / 2) - vpCenter);
+            if (dist < minDist) {
+                minDist = dist;
+                closest = li;
+            }
+        }
+        return closest || container;
+    }
+
     function findMediaInReactFiber(el, targetCode) {
         if (!el) return null;
-        const candidates = [el, el.querySelector('video'), el.querySelector('img')].filter(Boolean);
+        // Prefer real post media nodes over <header> avatar images
+        const postImgs = getPostImages(el);
+        const candidates = [...postImgs, ...el.querySelectorAll('video'), el];
+        const fiberSeen = new WeakSet();
         let bestMatch = null;
 
         for (const node of candidates) {
+            if (!node) continue;
             const fiberKey = Object.keys(node).find(k => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'));
             if (!fiberKey) continue;
 
             let fiber = node[fiberKey];
             let steps = 0;
-            while (fiber && steps < 50) {
+            while (fiber && steps < 40) {
                 const props = fiber.memoizedProps;
                 if (props && typeof props === 'object') {
-                    indexMediaObject(props, 0);
+                    // Index shallowly per fiber prop object to avoid traversing the whole page subtree repeatedly
+                    indexMediaObject(props, 8, fiberSeen);
                     if (targetCode && mediaByCode.has(targetCode)) {
                         const hit = mediaByCode.get(targetCode);
-                        if (pickBestVideo(hit) || pickBestImage(hit)) bestMatch = hit;
+                        if (hasUsableMedia(hit)) bestMatch = hit;
                     }
-                    const direct = props.media || props.clips_item || props.item || props.post || props.shortcode_media;
-                    if (direct && typeof direct === 'object' && (pickBestVideo(direct) || pickBestImage(direct))) {
+                    const direct =
+                        props.media ||
+                        props.clips_item ||
+                        props.item ||
+                        props.post ||
+                        props.postItem ||
+                        props.feedItem ||
+                        props.shortcode_media ||
+                        props.media_or_ad;
+                    if (direct && typeof direct === 'object' && hasUsableMedia(direct)) {
                         if (!targetCode || direct.code === targetCode || direct.shortcode === targetCode) {
                             return direct;
                         }
@@ -268,17 +1147,18 @@
 
     function findStoryTrayInReactFiber(el) {
         if (!el) return null;
-        const candidates = [el, el.querySelector('video'), el.querySelector('img')].filter(Boolean);
+        const candidates = [...el.querySelectorAll('video'), ...getPostImages(el), el];
         for (const node of candidates) {
+            if (!node) continue;
             const fiberKey = Object.keys(node).find(k => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'));
             if (!fiberKey) continue;
             let fiber = node[fiberKey];
             let steps = 0;
-            while (fiber && steps < 50) {
+            while (fiber && steps < 60) {
                 const props = fiber.memoizedProps;
                 if (props && typeof props === 'object') {
                     const tray = props.reel?.items || props.story?.items || props.items;
-                    if (Array.isArray(tray) && tray.length > 0 && (tray[0]?.image_versions2 || tray[0]?.video_versions)) {
+                    if (Array.isArray(tray) && tray.length > 0 && tray.some(hasUsableMedia)) {
                         return tray;
                     }
                 }
@@ -289,118 +1169,94 @@
         return null;
     }
 
-    // -------------------------------------------------------------------------
-    // 3. API Fallbacks (with CSRF Token)
-    // -------------------------------------------------------------------------
-    function getCookie(name) {
-        const m = document.cookie.match(new RegExp('(?:^|; )' + name + '=([^;]*)'));
-        return m ? decodeURIComponent(m[1]) : '';
-    }
-
-    function getIgHeaders() {
-        const headers = { 'x-ig-app-id': IG_APP_ID };
-        const csrf = getCookie('csrftoken');
-        if (csrf) headers['x-csrftoken'] = csrf;
-        return headers;
-    }
-
-    function shortcodeToId(shortcode) {
-        if (!shortcode) return null;
-        const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
-        let id = 0n;
-        for (const ch of shortcode.trim()) {
-            const idx = alphabet.indexOf(ch);
-            if (idx === -1) return null;
-            id = id * 64n + BigInt(idx);
-        }
-        return id.toString();
-    }
-
-    async function fetchMediaInfoFallback(shortcode) {
-        const mediaId = shortcodeToId(shortcode);
-        if (mediaId) {
-            try {
-                const res = await pageWin.fetch(`/api/v1/media/${mediaId}/info/`, {
-                    credentials: 'include',
-                    headers: getIgHeaders()
-                });
-                if (res.ok) {
-                    const data = await res.json();
-                    indexMediaObject(data);
-                    const found = data?.items?.[0] || mediaByCode.get(shortcode) || mediaById.get(mediaId);
-                    if (found) return found;
-                }
-            } catch (_) {}
-        }
-
+    function mediaIdFromUrl(url) {
+        if (!url || typeof url !== 'string') return null;
         try {
-            const res = await pageWin.fetch(`/p/${encodeURIComponent(shortcode)}/?__a=1&__d=dis`, {
-                credentials: 'include',
-                headers: getIgHeaders()
-            });
-            if (res.ok) {
-                const text = await res.text();
-                safeParseAndIndex(text);
-                if (mediaByCode.has(shortcode)) return mediaByCode.get(shortcode);
+            const u = new URL(url, location.origin);
+            const cacheKey = u.searchParams.get('ig_cache_key');
+            if (cacheKey) {
+                const decoded = atob(cacheKey.split('.')[0]);
+                const num = decoded.match(/\d{10,}/)?.[0];
+                if (num) return num;
             }
         } catch (_) {}
-
-        return mediaByCode.get(shortcode) || null;
+        const pathMatch = url.match(/\/(\d{10,})_/);
+        return pathMatch?.[1] || null;
     }
 
-    async function fetchUserProfileFallback(username) {
-        try {
-            const res = await pageWin.fetch(`/api/v1/users/web_profile_info/?username=${encodeURIComponent(username)}`, {
-                credentials: 'include',
-                headers: getIgHeaders()
+    function resolveVisibleStoryItem(tray, container, storyIdFromUrl) {
+        if (!Array.isArray(tray) || !tray.length) return null;
+
+        if (storyIdFromUrl) {
+            const byId = tray.find(x => String(x?.pk || x?.id || '').split('_')[0] === String(storyIdFromUrl));
+            if (byId) return byId;
+        }
+
+        // Match by visible media ID in poster or <img> URL (handles Highlights where URL lacks item ID)
+        const vid = container?.querySelector('video');
+        const domIds = new Set();
+        if (vid?.poster) {
+            const mid = mediaIdFromUrl(vid.poster);
+            if (mid) domIds.add(mid);
+        }
+        for (const img of getPostImages(container)) {
+            const mid = mediaIdFromUrl(img.getAttribute('src') || img.currentSrc);
+            if (mid) domIds.add(mid);
+        }
+        if (domIds.size) {
+            const byDomId = tray.find(item => {
+                const id = String(item?.pk || item?.id || '').split('_')[0];
+                if (id && domIds.has(id)) return true;
+                const candUrl = pickBestImage(item);
+                const candId = mediaIdFromUrl(candUrl);
+                return candId && domIds.has(candId);
             });
-            if (!res.ok) return null;
-            const data = await res.json();
-            const user = data?.data?.user;
-            if (user) {
-                indexMediaObject(user);
-                if (user.id) {
-                    const infoRes = await pageWin.fetch(`/api/v1/users/${user.id}/info/`, {
-                        credentials: 'include',
-                        headers: getIgHeaders()
-                    }).catch(() => null);
-                    if (infoRes?.ok) {
-                        const infoJson = await infoRes.json();
-                        if (infoJson?.user) indexMediaObject(infoJson.user);
-                        return infoJson?.user || user;
+            if (byDomId) return byDomId;
+        }
+
+        // Match by visible <time datetime> within +-5 seconds
+        const dt = container?.querySelector('time[datetime]')?.getAttribute('datetime');
+        if (dt) {
+            const domSec = Math.floor(new Date(dt).getTime() / 1000);
+            if (!isNaN(domSec)) {
+                let closest = null;
+                let minDelta = Infinity;
+                for (const item of tray) {
+                    const ts = item?.taken_at_timestamp || item?.taken_at;
+                    if (!ts) continue;
+                    const itemSec = ts > 1e12 ? Math.floor(ts / 1000) : ts;
+                    const delta = Math.abs(itemSec - domSec);
+                    if (delta <= 5 && delta < minDelta) {
+                        minDelta = delta;
+                        closest = item;
                     }
                 }
+                if (closest) return closest;
             }
-            return user || null;
-        } catch (_) {
-            return null;
         }
+
+        return tray[0];
     }
 
-    async function fetchStoryTrayFallback(reelIdOrUsername) {
-        try {
-            let reelId = reelIdOrUsername;
-            if (reelId && !/^(highlight:)?\d+$/.test(reelId)) {
-                const user = userByName.get(reelId.toLowerCase()) || await fetchUserProfileFallback(reelId);
-                reelId = user?.id || user?.pk || null;
+    function getUsernameFromContainer(container, mediaObj) {
+        const direct = mediaObj?.user?.username || mediaObj?.owner?.username;
+        if (direct) return direct;
+
+        if (container) {
+            const headerLinks = container.querySelectorAll('header a[href^="/"], a[href^="/"]');
+            for (const a of headerLinks) {
+                const href = (a.getAttribute('href') || '').split('?')[0];
+                const m = href.match(/^\/([A-Za-z0-9._]+)\/?$/);
+                if (m?.[1] && !RESERVED_SEGMENTS.has(m[1].toLowerCase())) {
+                    return m[1];
+                }
             }
-            if (!reelId) return null;
-            const res = await pageWin.fetch(`/api/v1/feed/reels_media/?reel_ids=${encodeURIComponent(reelId)}`, {
-                credentials: 'include',
-                headers: getIgHeaders()
-            });
-            if (!res.ok) return null;
-            const data = await res.json();
-            indexMediaObject(data);
-            const tray = data?.reels?.[reelId]?.items || data?.reels_media?.[0]?.items || null;
-            return Array.isArray(tray) ? tray : null;
-        } catch (_) {
-            return null;
         }
+        return 'instagram';
     }
 
     // -------------------------------------------------------------------------
-    // 4. Download, EXIF Injection, New Tab & Date Helpers
+    // 5. Download, EXIF Injection, New Tab & Date Helpers
     // -------------------------------------------------------------------------
     function getTimestampDate(item, container) {
         const ts = item?.taken_at_timestamp || item?.taken_at;
@@ -423,6 +1279,13 @@
         return `${d.getFullYear()}:${String(d.getMonth() + 1).padStart(2, '0')}:${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
     }
 
+    function sanitizeFilename(name) {
+        return String(name || 'instagram_media')
+            .replace(/[\\/:*?"<>|]+/g, '_')
+            .replace(/\s+/g, '_')
+            .slice(0, 180);
+    }
+
     function injectExifIntoJpegBlob(blob, exifMeta) {
         return new Promise((resolve) => {
             if (typeof piexif === 'undefined' || !exifMeta || !blob || !blob.size || (blob.type && !blob.type.includes('jpeg'))) {
@@ -443,12 +1306,8 @@
                         exif[piexif.ExifIFD.DateTimeOriginal] = exifStr;
                         exif[piexif.ExifIFD.DateTimeDigitized] = exifStr;
                     }
-                    if (exifMeta.username) {
-                        zeroth[piexif.ImageIFD.Artist] = `@${exifMeta.username}`;
-                    }
-                    if (exifMeta.sourceUrl) {
-                        zeroth[piexif.ImageIFD.ImageDescription] = exifMeta.sourceUrl;
-                    }
+                    if (exifMeta.username) zeroth[piexif.ImageIFD.Artist] = `@${exifMeta.username}`;
+                    if (exifMeta.sourceUrl) zeroth[piexif.ImageIFD.ImageDescription] = exifMeta.sourceUrl;
                     const exifBytes = piexif.dump({ '0th': zeroth, Exif: exif });
                     const updatedDataUrl = piexif.insert(exifBytes, dataUrl);
                     const bin = atob(updatedDataUrl.split(',')[1]);
@@ -465,12 +1324,10 @@
     }
 
     function triggerBlobDownload(blob, filename) {
-        // Do not pass page-scoped blob: URLs to GM_download(); background workers
-        // in MV3 extensions often fail silently on them. Use a direct <a download>.
         const blobUrl = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = blobUrl;
-        a.download = filename;
+        a.download = sanitizeFilename(filename);
         a.style.display = 'none';
         document.body.appendChild(a);
         a.click();
@@ -489,15 +1346,15 @@
 
     function downloadFile(url, filename, exifMeta = null) {
         if (!url) return alert('Could not find media URL.');
-
-        const isJpg = filename.toLowerCase().endsWith('.jpg') || filename.toLowerCase().endsWith('.jpeg');
+        const safeName = sanitizeFilename(filename);
+        const isJpg = safeName.toLowerCase().endsWith('.jpg') || safeName.toLowerCase().endsWith('.jpeg');
 
         const directGmDownload = () => {
             if (typeof GM_download === 'function') {
                 try {
                     GM_download({
                         url,
-                        name: filename,
+                        name: safeName,
                         saveAs: false,
                         onerror: () => openUrlInNewTab(url),
                         ontimeout: () => openUrlInNewTab(url)
@@ -509,13 +1366,14 @@
         };
 
         const fetchBlobAndSave = () => {
+            if (typeof GM_xmlhttpRequest !== 'function') return directGmDownload();
             GM_xmlhttpRequest({
                 method: 'GET',
                 url,
                 responseType: 'blob',
+                timeout: 15000,
                 onload: async (res) => {
                     if (res.status >= 400 || !res.response || !res.response.size) {
-                        console.warn('[IG Clean] GM_xmlhttpRequest fallback:', res.status);
                         return directGmDownload();
                     }
                     try {
@@ -523,16 +1381,12 @@
                         if (isJpg && exifMeta && ENABLE_EXIF) {
                             blob = await injectExifIntoJpegBlob(blob, exifMeta);
                         }
-                        triggerBlobDownload(blob, filename);
-                    } catch (err) {
-                        console.warn('[IG Clean] Blob save error, falling back:', err);
+                        triggerBlobDownload(blob, safeName);
+                    } catch (_) {
                         directGmDownload();
                     }
                 },
-                onerror: (err) => {
-                    console.warn('[IG Clean] GM_xmlhttpRequest error:', err);
-                    directGmDownload();
-                },
+                onerror: directGmDownload,
                 ontimeout: directGmDownload
             });
         };
@@ -545,7 +1399,7 @@
             try {
                 GM_download({
                     url,
-                    name: filename,
+                    name: safeName,
                     saveAs: false,
                     onerror: fetchBlobAndSave,
                     ontimeout: fetchBlobAndSave
@@ -557,7 +1411,7 @@
     }
 
     // -------------------------------------------------------------------------
-    // 5. Modals: Thumbnail Picker & Story Tagged Profiles
+    // 6. Modals: Visual Media & Thumbnail Picker + Story Tagged Profiles
     // -------------------------------------------------------------------------
     function closeModals() {
         document.querySelectorAll('.ig-clean-modal-backdrop').forEach(m => m.remove());
@@ -622,12 +1476,8 @@
         actions.appendChild(selectAllLabel);
         actions.appendChild(dlSelectedBtn);
         actions.appendChild(dlAllBtn);
-        if (entries.some(e => e.isVideo)) {
-            actions.appendChild(dlAllVideosBtn);
-        }
-        if (entries.some(e => e.thumbUrl)) {
-            actions.appendChild(dlAllThumbsBtn);
-        }
+        if (entries.some(e => e.isVideo)) actions.appendChild(dlAllVideosBtn);
+        if (entries.some(e => e.thumbUrl)) actions.appendChild(dlAllThumbsBtn);
 
         const grid = document.createElement('div');
         grid.className = 'ig-clean-modal-grid';
@@ -787,6 +1637,7 @@
         const titleSpan = document.createElement('span');
         titleSpan.textContent = `Tagged Profiles (${usernames.length})`;
         header.appendChild(titleSpan);
+
         const closeBtn = document.createElement('button');
         closeBtn.type = 'button';
         closeBtn.className = 'ig-clean-modal-close';
@@ -818,334 +1669,336 @@
     }
 
     // -------------------------------------------------------------------------
-    // 6. Context & Action Handlers
+    // 7. Action Handlers (Stories, Highlights, Posts, Reels, Avatars)
     // -------------------------------------------------------------------------
-    function isValidShortcode(code) {
-        return !!code && !RESERVED_SEGMENTS.has(code.toLowerCase()) && /^[A-Za-z0-9_-]{6,}$/.test(code);
-    }
+    async function handleAvatarAction(headerImg, openInTab = false, triggerBtn = null) {
+        triggerBtn?.classList.add('is-loading');
+        try {
+            scanEmbeddedScripts();
+            const username = location.pathname.split('/').filter(Boolean)[0] || 'profile';
+            let user = userByName.get(username.toLowerCase());
+            let url = pickBestAvatar(user);
 
-    function getShortcodeFromContainer(container) {
-        const pathMatch = location.pathname.match(/\/(p|reel|reels)\/([^/?#]+)/);
-        if (isValidShortcode(pathMatch?.[2])) return pathMatch[2];
-
-        const links = container.querySelectorAll('a[href*="/p/"], a[href*="/reel/"], a[href*="/reels/"]');
-        for (const a of links) {
-            const href = a.getAttribute('href') || '';
-            if (href.includes('/reels/audio/')) continue;
-            const m = href.match(/\/(p|reel|reels)\/([^/?#]+)/);
-            if (isValidShortcode(m?.[2])) return m[2];
-        }
-        return null;
-    }
-
-    function getVisibleSlideIndex(container) {
-        const imgIdx = new URLSearchParams(location.search).get('img_index');
-        if (imgIdx && /^\d+$/.test(imgIdx)) return Math.max(0, parseInt(imgIdx, 10) - 1);
-
-        const ul = container.querySelector('ul');
-        if (!ul) return 0;
-
-        const slides = [...ul.children].filter(li => li.getBoundingClientRect().width > 64 && li.querySelector('img, video'));
-        if (slides.length <= 1) return 0;
-
-        const vpRect = ul.parentElement?.getBoundingClientRect() || container.getBoundingClientRect();
-        const vpCenter = (vpRect.left + vpRect.right) / 2;
-
-        let bestIdx = 0;
-        let minDist = Infinity;
-        slides.forEach((li, idx) => {
-            const r = li.getBoundingClientRect();
-            const dist = Math.abs(((r.left + r.right) / 2) - vpCenter);
-            if (dist < minDist) {
-                minDist = dist;
-                bestIdx = idx;
+            if (!user?.hd_profile_pic_url_info?.url) {
+                const fetched = await fetchUserProfileSmart(username);
+                url = pickBestAvatar(fetched) || url;
             }
-        });
-        return bestIdx;
-    }
 
-    function getUsernameFromContainer(container, mediaObj) {
-        if (mediaObj?.user?.username) return mediaObj.user.username;
-        if (mediaObj?.owner?.username) return mediaObj.owner.username;
-        const a = container.querySelector('header a[href^="/"], a[href^="/"] span[dir="auto"]');
-        const txt = a?.textContent?.trim();
-        return (txt && !txt.includes(' ')) ? txt : 'instagram';
-    }
-
-    async function handleAvatarAction(headerImg, openInTab = false) {
-        scanEmbeddedScripts();
-        const username = location.pathname.split('/').filter(Boolean)[0] || 'profile';
-        let user = userByName.get(username.toLowerCase());
-        let url = pickBestAvatar(user);
-
-        if (!user?.hd_profile_pic_url_info) {
-            const fetched = await fetchUserProfileFallback(username);
-            url = pickBestAvatar(fetched) || url;
+            const finalUrl = url || headerImg?.src;
+            if (openInTab) return openUrlInNewTab(finalUrl);
+            downloadFile(finalUrl, `${username}_avatar.jpg`, { username, sourceUrl: `https://www.instagram.com/${username}/` });
+        } finally {
+            triggerBtn?.classList.remove('is-loading');
         }
-
-        const finalUrl = url || headerImg?.src;
-        if (openInTab) return openUrlInNewTab(finalUrl);
-        downloadFile(finalUrl, `${username}_avatar.jpg`, { username, sourceUrl: `https://www.instagram.com/${username}/` });
     }
 
-    async function handleAction(container, mode /* 'media' | 'thumb' | 'thumb_newtab' | 'all' | 'newtab' | 'tagged' */) {
-        scanEmbeddedScripts();
+    function buildStoryPickerEntries(items, container) {
+        return items.map((sItem, idx) => {
+            const uname = getUsernameFromContainer(container, sItem);
+            const dateStr = formatDatePrefix(sItem, container);
+            const sid = sItem.pk || sItem.id || (idx + 1);
+            const prefix = [uname, dateStr, 'story', sid].filter(Boolean).join('_');
+            const vUrl = pickBestVideo(sItem);
+            const iUrl = pickBestImage(sItem);
+            return {
+                isVideo: !!vUrl,
+                url: vUrl || iUrl,
+                thumbUrl: iUrl,
+                previewUrl: iUrl || vUrl,
+                filename: `${prefix}.${vUrl ? 'mp4' : 'jpg'}`,
+                thumbFilename: `${prefix}_thumb.jpg`,
+                exifMeta: {
+                    date: getTimestampDate(sItem, container),
+                    username: uname,
+                    sourceUrl: location.href
+                }
+            };
+        }).filter(e => e.url);
+    }
+
+    function buildDomFallbackUrls(container) {
+        const activeScope = getActiveSlideScope(container);
+        const video = activeScope.querySelector('video') || container.querySelector('video');
+        const imgs = getPostImages(activeScope);
+        const allImgs = imgs.length ? imgs : getPostImages(container);
+
+        // Pick largest srcset candidate if available
+        const pickImgSrc = (img) => {
+            if (!img) return null;
+            const srcset = img.getAttribute('srcset');
+            if (srcset) {
+                const parts = srcset.split(',').map(s => s.trim().split(/\s+/));
+                parts.sort((a, b) => parseInt(b[1] || '0', 10) - parseInt(a[1] || '0', 10));
+                if (parts[0]?.[0]) return parts[0][0];
+            }
+            return img.currentSrc || img.getAttribute('src') || null;
+        };
+
+        const bestImgUrl = pickImgSrc(allImgs[0]) || video?.poster || null;
+        const videoSrc = (video?.src && !video.src.startsWith('blob:')) ? video.src : null;
+        return { video, imgs: allImgs, bestImgUrl, videoSrc, thumbUrl: video?.poster || bestImgUrl };
+    }
+
+    function dispatchResolvedUrls({ videoUrl, imageUrl, mode, baseName, exifMeta }) {
+        if (mode === 'thumb_newtab') return openUrlInNewTab(imageUrl);
+        if (mode === 'newtab') return openUrlInNewTab(videoUrl || imageUrl);
+        if (mode === 'thumb') return downloadFile(imageUrl, `${baseName}_thumb.jpg`, exifMeta);
+        if (videoUrl) return downloadFile(videoUrl, `${baseName}.mp4`);
+        return downloadFile(imageUrl, `${baseName}.jpg`, exifMeta);
+    }
+
+    async function handleStoryAction(container, mode) {
         const isNewTab = (mode === 'newtab');
         const isThumbNewTab = (mode === 'thumb_newtab');
+        const hlMatch = location.pathname.match(/\/stories\/highlights\/(\d+)/);
+        const stMatch = location.pathname.match(/\/stories\/([^/]+)\/(\d+)/);
+        const stUserMatch = location.pathname.match(/\/stories\/([^/]+)/);
+        const highlightId = hlMatch?.[1] ? `highlight:${hlMatch[1]}` : null;
+        const storyUserFromUrl = (!highlightId && stUserMatch?.[1] && stUserMatch[1] !== 'highlights') ? stUserMatch[1] : (stMatch?.[1] || null);
+        const storyId = stMatch?.[2] || null;
+        const trayKey = highlightId || (storyUserFromUrl ? storyUserFromUrl.toLowerCase() : null);
 
-        // Story / Highlight handling
-        if (location.pathname.startsWith('/stories/')) {
-            const hlMatch = location.pathname.match(/\/stories\/highlights\/(\d+)/);
-            const stMatch = location.pathname.match(/\/stories\/([^/]+)\/(\d+)/);
-            const highlightId = hlMatch?.[1] ? `highlight:${hlMatch[1]}` : null;
-            const storyUserFromUrl = stMatch?.[1] || null;
-            const storyId = stMatch?.[2] || null;
+        const enrichTray = (arr) => (arr || []).map(x => {
+            const id = x?.pk ? String(x.pk) : (x?.id ? String(x.id).split('_')[0] : null);
+            return (id && mediaById.get(id) && hasUsableMedia(mediaById.get(id))) ? mediaById.get(id) : x;
+        }).filter(hasUsableMedia);
 
-            if (mode === 'all') {
-                const trayKey = highlightId || (storyUserFromUrl ? storyUserFromUrl.toLowerCase() : null);
-                let items = (trayKey ? storyTrays.get(trayKey) : null) || findStoryTrayInReactFiber(container);
-                const enrich = (arr) => (arr || []).map(x => {
-                    const id = x?.pk ? String(x.pk) : (x?.id ? String(x.id).split('_')[0] : null);
-                    return (id && mediaById.get(id)) ? mediaById.get(id) : x;
-                });
-                items = enrich(items);
-
-                const hasDomVideo = !!container.querySelector('video');
-                if ((!items.length || (hasDomVideo && !items.some(i => pickBestVideo(i)))) && (highlightId || storyUserFromUrl)) {
-                    const fetchedTray = await fetchStoryTrayFallback(highlightId || storyUserFromUrl);
-                    if (fetchedTray?.length) items = enrich(fetchedTray);
-                }
-                if (!items.length) return alert('Could not find story/highlight tray items.');
-
-                const entries = items.map((sItem, idx) => {
-                    const uname = getUsernameFromContainer(container, sItem);
-                    const dateStr = formatDatePrefix(sItem, container);
-                    const sid = sItem.pk || sItem.id || (idx + 1);
-                    const prefix = [uname, dateStr, 'story', sid].filter(Boolean).join('_');
-                    const vUrl = pickBestVideo(sItem);
-                    const iUrl = pickBestImage(sItem);
-                    return {
-                        isVideo: !!vUrl,
-                        url: vUrl || iUrl,
-                        thumbUrl: iUrl,
-                        previewUrl: iUrl || vUrl,
-                        filename: `${prefix}.${vUrl ? 'mp4' : 'jpg'}`,
-                        thumbFilename: `${prefix}_thumb.jpg`,
-                        exifMeta: {
-                            date: getTimestampDate(sItem, container),
-                            username: uname,
-                            sourceUrl: location.href
-                        }
-                    };
-                }).filter(e => e.url);
-
-                return openPickerModal('Story / Highlight Picker', entries);
-            }
-
-            let item = (storyId ? mediaById.get(storyId) : null) || findMediaInReactFiber(container, null);
-
-            if (mode === 'tagged') {
-                if (!item && (highlightId || storyUserFromUrl)) {
-                    const tray = await fetchStoryTrayFallback(highlightId || storyUserFromUrl);
-                    item = tray?.find(x => String(x.pk || x.id) === String(storyId)) || tray?.[0] || item;
-                }
-                return openTaggedProfilesModal(extractTaggedProfilesFromItem(item));
-            }
-
-            if (!item) {
-                const video = container.querySelector('video');
-                const img = [...container.querySelectorAll('img')].find(i => i.getBoundingClientRect().width > 150);
-                const url = (mode === 'thumb' || isThumbNewTab)
-                    ? (video?.poster || img?.src)
-                    : ((video?.src && !video.src.startsWith('blob:')) ? video.src : (video?.poster || img?.src));
-                if (isNewTab || isThumbNewTab) return openUrlInNewTab(url);
-                const ext = (mode !== 'thumb' && video?.src && !video.src.startsWith('blob:')) ? 'mp4' : 'jpg';
-                return downloadFile(url, `story_${storyId || Date.now()}.${ext}`);
-            }
-
-            const username = getUsernameFromContainer(container, item);
-            const dateStr = formatDatePrefix(item, container);
-            const sid = storyId || item.pk || 'item';
-            const prefix = [username, dateStr, 'story', sid].filter(Boolean).join('_');
-            const videoUrl = pickBestVideo(item);
-            const imageUrl = pickBestImage(item);
-            const exifMeta = { date: getTimestampDate(item, container), username, sourceUrl: location.href };
-
-            if (isThumbNewTab) return openUrlInNewTab(imageUrl);
-            if (isNewTab) return openUrlInNewTab(videoUrl || imageUrl);
-            if (mode === 'thumb') return downloadFile(imageUrl, `${prefix}_thumb.jpg`, exifMeta);
-            if (videoUrl) return downloadFile(videoUrl, `${prefix}.mp4`);
-            return downloadFile(imageUrl, `${prefix}.jpg`, exifMeta);
-        }
-
-        // Post / Reel handling
-        const shortcode = getShortcodeFromContainer(container);
+        let tray = enrichTray((trayKey ? storyTrays.get(trayKey) : null) || findStoryTrayInReactFiber(container));
         const hasDomVideo = !!container.querySelector('video');
-        let media = (shortcode ? mediaByCode.get(shortcode) : null) || findMediaInReactFiber(container, shortcode);
+        const needsTrayFetch = !tray.length || (hasDomVideo && !tray.some(i => pickBestVideo(i)));
 
-        const slideIndex = getVisibleSlideIndex(container);
-        let activeItem = Array.isArray(media?.carousel_media)
-            ? (media.carousel_media[slideIndex] || media.carousel_media[0])
-            : media;
-
-        if (shortcode && (!media || (mode !== 'thumb' && !isThumbNewTab && hasDomVideo && !pickBestVideo(activeItem)))) {
-            const fetched = await fetchMediaInfoFallback(shortcode);
-            if (fetched) {
-                media = fetched;
-                activeItem = Array.isArray(media?.carousel_media)
-                    ? (media.carousel_media[slideIndex] || media.carousel_media[0])
-                    : media;
+        if (needsTrayFetch && (highlightId || storyUserFromUrl)) {
+            const fetchedTray = await fetchStoryTraySmart(highlightId || storyUserFromUrl);
+            if (fetchedTray?.length) {
+                indexMediaObject({ id: highlightId || storyUserFromUrl, items: fetchedTray });
+                tray = enrichTray(fetchedTray);
             }
         }
 
-        const username = getUsernameFromContainer(container, media);
-
-        // Popup Visual Media & Thumbnail Picker Modal (Carousels, Single Posts, Videos & Reels)
         if (mode === 'all') {
-            if (Array.isArray(media?.carousel_media) && media.carousel_media.length) {
-                const entries = media.carousel_media.map((slide, idx) => {
-                    const dateStr = formatDatePrefix(slide, container) || formatDatePrefix(media, container);
-                    const base = [username, dateStr, shortcode, idx + 1].filter(Boolean).join('_');
-                    const vUrl = pickBestVideo(slide);
-                    const iUrl = pickBestImage(slide);
-                    return {
-                        isVideo: !!vUrl,
-                        url: vUrl || iUrl,
-                        thumbUrl: iUrl,
-                        previewUrl: iUrl || vUrl,
-                        filename: `${base}.${vUrl ? 'mp4' : 'jpg'}`,
-                        thumbFilename: `${base}_thumb.jpg`,
-                        exifMeta: {
-                            date: getTimestampDate(slide, container) || getTimestampDate(media, container),
-                            username,
-                            sourceUrl: shortcode ? `https://www.instagram.com/p/${shortcode}/` : location.href
-                        }
-                    };
-                }).filter(e => e.url);
+            if (!tray.length) return alert('Could not find story/highlight tray items.');
+            return openPickerModal('Story / Highlight Picker', buildStoryPickerEntries(tray, container));
+        }
 
-                return openPickerModal(`Post ${shortcode || ''}`, entries);
+        let item = (storyId && mediaById.get(storyId)) ? mediaById.get(storyId) : null;
+        if (!hasUsableMedia(item)) item = resolveVisibleStoryItem(tray, container, storyId);
+        if (!hasUsableMedia(item)) item = findMediaInReactFiber(container, null);
+
+        if (mode === 'tagged') {
+            return openTaggedProfilesModal(extractTaggedProfilesFromItem(item));
+        }
+
+        if (!hasUsableMedia(item) || (hasDomVideo && mode !== 'thumb' && !isThumbNewTab && !pickBestVideo(item))) {
+            const { videoSrc, bestImgUrl, thumbUrl } = buildDomFallbackUrls(container);
+            const fallbackThumb = thumbUrl || bestImgUrl;
+            const fallbackMedia = videoSrc || bestImgUrl;
+            if (isThumbNewTab) return openUrlInNewTab(fallbackThumb);
+            if (isNewTab) return openUrlInNewTab(fallbackMedia);
+            if (mode === 'thumb') return downloadFile(fallbackThumb, `story_${storyId || Date.now()}_thumb.jpg`);
+            if (videoSrc) return downloadFile(videoSrc, `story_${storyId || Date.now()}.mp4`);
+            return downloadFile(bestImgUrl, `story_${storyId || Date.now()}.jpg`);
+        }
+
+        const username = getUsernameFromContainer(container, item);
+        const dateStr = formatDatePrefix(item, container);
+        const sid = storyId || item.pk || 'item';
+        const prefix = [username, dateStr, 'story', sid].filter(Boolean).join('_');
+        const exifMeta = { date: getTimestampDate(item, container), username, sourceUrl: location.href };
+
+        return dispatchResolvedUrls({
+            videoUrl: pickBestVideo(item),
+            imageUrl: pickBestImage(item),
+            mode,
+            baseName: prefix,
+            exifMeta
+        });
+    }
+
+    async function handleAction(container, mode /* 'media' | 'thumb' | 'thumb_newtab' | 'all' | 'newtab' | 'tagged' */, triggerBtn = null) {
+        triggerBtn?.classList.add('is-loading');
+        try {
+            scanEmbeddedScripts();
+
+            if (location.pathname.startsWith('/stories/')) {
+                return await handleStoryAction(container, mode);
             }
 
-            if (activeItem) {
-                const dateStr = formatDatePrefix(activeItem, container) || formatDatePrefix(media, container);
-                const base = [username, dateStr, shortcode || Date.now()].filter(Boolean).join('_');
-                const vUrl = pickBestVideo(activeItem);
-                const iUrl = pickBestImage(activeItem);
-                const exifMeta = {
-                    date: getTimestampDate(activeItem, container) || getTimestampDate(media, container),
-                    username,
-                    sourceUrl: shortcode ? `https://www.instagram.com/p/${shortcode}/` : location.href
-                };
+            const isThumbMode = (mode === 'thumb' || mode === 'thumb_newtab');
+            const shortcode = getShortcodeFromContainer(container);
+            const activeScope = getActiveSlideScope(container);
+            const isCarousel = getCarouselInfo(container).slides.length > 1;
+            const hasDomVideo = !!(activeScope.querySelector('video') || (!isCarousel && container.querySelector('video')));
 
+            let media = (shortcode ? mediaByCode.get(shortcode) : null) || findMediaInReactFiber(container, shortcode);
+            if (!hasUsableMedia(media)) media = null;
+
+            const slideIndex = getVisibleSlideIndex(container);
+            const getActiveItem = (m) => Array.isArray(m?.carousel_media) && m.carousel_media.length
+                ? (m.carousel_media[slideIndex] || m.carousel_media[0])
+                : m;
+
+            let activeItem = getActiveItem(media);
+
+            const hasNeededMedia = (item) => {
+                if (!item) return false;
+                if (mode === 'all') {
+                    return Array.isArray(item.carousel_media)
+                        ? item.carousel_media.every(hasUsableMedia)
+                        : hasUsableMedia(item);
+                }
+                if (!isThumbMode && hasDomVideo) return !!pickBestVideo(item);
+                return !!(pickBestImage(item) || pickBestVideo(item));
+            };
+
+            if (shortcode && (!hasNeededMedia(mode === 'all' ? media : activeItem))) {
+                const fetched = await fetchMediaInfoSmart(shortcode);
+                if (hasUsableMedia(fetched)) {
+                    media = fetched;
+                    activeItem = getActiveItem(media);
+                }
+            }
+
+            const username = getUsernameFromContainer(container, media);
+
+            // Visual Media & Thumbnail Picker Modal
+            if (mode === 'all') {
+                if (Array.isArray(media?.carousel_media) && media.carousel_media.length) {
+                    const entries = media.carousel_media.map((slide, idx) => {
+                        const dateStr = formatDatePrefix(slide, container) || formatDatePrefix(media, container);
+                        const base = [username, dateStr, shortcode, idx + 1].filter(Boolean).join('_');
+                        const vUrl = pickBestVideo(slide);
+                        const iUrl = pickBestImage(slide);
+                        return {
+                            isVideo: !!vUrl,
+                            url: vUrl || iUrl,
+                            thumbUrl: iUrl,
+                            previewUrl: iUrl || vUrl,
+                            filename: `${base}.${vUrl ? 'mp4' : 'jpg'}`,
+                            thumbFilename: `${base}_thumb.jpg`,
+                            exifMeta: {
+                                date: getTimestampDate(slide, container) || getTimestampDate(media, container),
+                                username,
+                                sourceUrl: shortcode ? `https://www.instagram.com/p/${shortcode}/` : location.href
+                            }
+                        };
+                    }).filter(e => e.url);
+
+                    if (entries.length) return openPickerModal(`Post ${shortcode || ''}`, entries);
+                }
+
+                if (hasUsableMedia(activeItem)) {
+                    const dateStr = formatDatePrefix(activeItem, container) || formatDatePrefix(media, container);
+                    const base = [username, dateStr, shortcode || Date.now()].filter(Boolean).join('_');
+                    const vUrl = pickBestVideo(activeItem);
+                    const iUrl = pickBestImage(activeItem);
+                    const exifMeta = {
+                        date: getTimestampDate(activeItem, container) || getTimestampDate(media, container),
+                        username,
+                        sourceUrl: shortcode ? `https://www.instagram.com/p/${shortcode}/` : location.href
+                    };
+
+                    const entries = [];
+                    if (vUrl) {
+                        entries.push({
+                            isVideo: true,
+                            label: '1 · VID',
+                            url: vUrl,
+                            thumbUrl: iUrl,
+                            previewUrl: iUrl || vUrl,
+                            filename: `${base}.mp4`,
+                            thumbFilename: `${base}_thumb.jpg`,
+                            exifMeta
+                        });
+                    }
+                    if (iUrl) {
+                        entries.push({
+                            isVideo: false,
+                            label: vUrl ? '2 · THUMB' : '1 · IMG',
+                            url: iUrl,
+                            thumbUrl: iUrl,
+                            previewUrl: iUrl,
+                            filename: vUrl ? `${base}_thumb.jpg` : `${base}.jpg`,
+                            exifMeta
+                        });
+                    }
+                    if (entries.length) return openPickerModal(`Post ${shortcode || ''}`, entries);
+                }
+
+                // DOM fallback for Picker Modal
+                const { videoSrc, bestImgUrl, thumbUrl, imgs } = buildDomFallbackUrls(container);
+                const base = [username, formatDatePrefix(null, container), shortcode || Date.now()].filter(Boolean).join('_');
                 const entries = [];
-                if (vUrl) {
+                if (videoSrc) {
                     entries.push({
                         isVideo: true,
                         label: '1 · VID',
-                        url: vUrl,
-                        thumbUrl: iUrl,
-                        previewUrl: iUrl || vUrl,
+                        url: videoSrc,
+                        thumbUrl,
+                        previewUrl: thumbUrl,
                         filename: `${base}.mp4`,
                         thumbFilename: `${base}_thumb.jpg`,
-                        exifMeta
+                        exifMeta: null
                     });
                 }
-                if (iUrl) {
+                const seenSrc = new Set();
+                [thumbUrl, bestImgUrl, ...imgs.map(i => i.currentSrc || i.src)].filter(Boolean).forEach((src) => {
+                    if (seenSrc.has(src)) return;
+                    seenSrc.add(src);
                     entries.push({
                         isVideo: false,
-                        label: vUrl ? '2 · THUMB' : '1 · IMG',
-                        url: iUrl,
-                        thumbUrl: iUrl,
-                        previewUrl: iUrl,
-                        filename: vUrl ? `${base}_thumb.jpg` : `${base}.jpg`,
-                        exifMeta
+                        label: videoSrc ? 'THUMB' : `IMG ${entries.length + 1}`,
+                        url: src,
+                        thumbUrl: src,
+                        previewUrl: src,
+                        filename: `${base}${videoSrc ? '_thumb' : `_${entries.length + 1}`}.jpg`,
+                        exifMeta: null
                     });
-                }
-                if (entries.length) {
-                    return openPickerModal(`Post ${shortcode || ''}`, entries);
-                }
+                });
+                if (entries.length) return openPickerModal(`Post ${shortcode || ''}`, entries);
+                return alert('Could not find post media or thumbnails.');
             }
 
-            // DOM fallback for Picker Modal
-            const domVideo = container.querySelector('video');
-            const domImgs = [...container.querySelectorAll('img')].filter(i => {
-                const r = i.getBoundingClientRect();
-                return r.width > 150 && !i.closest('header');
-            });
-            const base = [username, formatDatePrefix(null, container), shortcode || Date.now()].filter(Boolean).join('_');
-            const entries = [];
-            if (domVideo?.src && !domVideo.src.startsWith('blob:')) {
-                entries.push({
-                    isVideo: true,
-                    label: '1 · VID',
-                    url: domVideo.src,
-                    thumbUrl: domVideo.poster || domImgs[0]?.src,
-                    previewUrl: domVideo.poster || domImgs[0]?.src,
-                    filename: `${base}.mp4`,
-                    thumbFilename: `${base}_thumb.jpg`,
-                    exifMeta: null
+            const dateStr = formatDatePrefix(activeItem, container) || formatDatePrefix(media, container);
+            const slideTag = Array.isArray(media?.carousel_media) ? `${slideIndex + 1}` : null;
+            const baseName = [username, dateStr, shortcode || Date.now(), slideTag].filter(Boolean).join('_');
+            const exifMeta = {
+                date: getTimestampDate(activeItem, container) || getTimestampDate(media, container),
+                username,
+                sourceUrl: shortcode ? `https://www.instagram.com/p/${shortcode}/` : location.href
+            };
+
+            const resolvedVideo = pickBestVideo(activeItem);
+            const resolvedImage = pickBestImage(activeItem);
+            const resolvedUrl = isThumbMode ? resolvedImage : (resolvedVideo || resolvedImage);
+
+            if (resolvedUrl) {
+                return dispatchResolvedUrls({
+                    videoUrl: resolvedVideo,
+                    imageUrl: resolvedImage,
+                    mode,
+                    baseName,
+                    exifMeta
                 });
             }
-            const seenSrc = new Set();
-            [domVideo?.poster, ...domImgs.map(i => i.src)].filter(Boolean).forEach((src) => {
-                if (seenSrc.has(src)) return;
-                seenSrc.add(src);
-                entries.push({
-                    isVideo: false,
-                    label: domVideo ? 'THUMB' : `IMG ${entries.length + 1}`,
-                    url: src,
-                    thumbUrl: src,
-                    previewUrl: src,
-                    filename: `${base}${domVideo ? '_thumb' : `_${entries.length + 1}`}.jpg`,
-                    exifMeta: null
-                });
+
+            // Last-resort DOM fallback (never skipped by empty API objects)
+            const { videoSrc, bestImgUrl, thumbUrl } = buildDomFallbackUrls(container);
+            console.warn('[IG Clean] Fell back to DOM:', { shortcode, hasMedia: !!media, hasDomVideo, videoSrc, bestImgUrl });
+
+            return dispatchResolvedUrls({
+                videoUrl: videoSrc,
+                imageUrl: isThumbMode ? thumbUrl : bestImgUrl,
+                mode,
+                baseName,
+                exifMeta
             });
-            if (entries.length) {
-                return openPickerModal(`Post ${shortcode || ''}`, entries);
-            }
-            return alert('Could not find post media or thumbnails.');
+        } finally {
+            triggerBtn?.classList.remove('is-loading');
         }
-
-        const dateStr = formatDatePrefix(activeItem, container) || formatDatePrefix(media, container);
-        const slideTag = Array.isArray(media?.carousel_media) ? `${slideIndex + 1}` : null;
-        const baseName = [username, dateStr, shortcode || Date.now(), slideTag].filter(Boolean).join('_');
-        const exifMeta = {
-            date: getTimestampDate(activeItem, container) || getTimestampDate(media, container),
-            username,
-            sourceUrl: shortcode ? `https://www.instagram.com/p/${shortcode}/` : location.href
-        };
-
-        if (activeItem) {
-            const videoUrl = pickBestVideo(activeItem);
-            const imageUrl = pickBestImage(activeItem);
-
-            if (isThumbNewTab) return openUrlInNewTab(imageUrl);
-            if (isNewTab) return openUrlInNewTab(videoUrl || imageUrl);
-            if (mode === 'thumb') return downloadFile(imageUrl, `${baseName}_thumb.jpg`, exifMeta);
-            if (videoUrl) return downloadFile(videoUrl, `${baseName}.mp4`);
-            if (imageUrl) return downloadFile(imageUrl, `${baseName}.jpg`, exifMeta);
-        }
-
-        // Last-resort DOM fallback
-        const video = container.querySelector('video');
-        const imgs = [...container.querySelectorAll('img')].filter(i => {
-            const r = i.getBoundingClientRect();
-            return r.width > 150 && !i.closest('header');
-        });
-        const domImgUrl = imgs[0]?.src || video?.poster || null;
-        const domMediaUrl = (video?.src && !video.src.startsWith('blob:')) ? video.src : domImgUrl;
-
-        console.warn('[IG Clean] Fell back to DOM:', { shortcode, hasMedia: !!media, hasDomVideo, domMediaUrl });
-
-        if (isThumbNewTab) return openUrlInNewTab(video?.poster || imgs[0]?.src);
-        if (isNewTab) return openUrlInNewTab(domMediaUrl);
-        if (mode === 'thumb') return downloadFile(video?.poster || imgs[0]?.src, `${baseName}_thumb.jpg`, exifMeta);
-        if (video?.src && !video.src.startsWith('blob:')) return downloadFile(video.src, `${baseName}.mp4`);
-        return downloadFile(domImgUrl, `${baseName}.jpg`, exifMeta);
     }
 
     // -------------------------------------------------------------------------
-    // 7. Native Video Controls, Volume Memory & Auto-Skip "View Story"
+    // 8. Native Video Controls, Volume Memory & Auto-Skip "View Story"
     // -------------------------------------------------------------------------
     function enhanceVideo(video, container) {
         if (!video || video.dataset.igVideoEnhanced) return;
@@ -1210,7 +2063,7 @@
     }
 
     // -------------------------------------------------------------------------
-    // 8. UI Injection (No Duplicate Bars + Mixed Carousel Safe)
+    // 9. UI Injection & Smart DOM Observation
     // -------------------------------------------------------------------------
     const SVG_DL = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></svg>';
     const SVG_TAB = '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>';
@@ -1228,7 +2081,7 @@
         btn.addEventListener('click', (e) => {
             e.preventDefault();
             e.stopPropagation();
-            onClick();
+            onClick(btn);
         });
         return btn;
     }
@@ -1249,26 +2102,26 @@
 
             bar = document.createElement('div');
             bar.className = `ig-clean-bar${isStory ? ' ig-clean-story' : ''}`;
-            bar.appendChild(makeBtn(SVG_DL, 'Download Highest Quality', 'ig-clean-dl-btn', () => handleAction(container, 'media')));
-            bar.appendChild(makeBtn(SVG_TAB, 'Open Highest Quality in New Tab', 'ig-clean-tab-btn', () => handleAction(container, 'newtab')));
+            bar.appendChild(makeBtn(SVG_DL, 'Download Highest Quality', 'ig-clean-dl-btn', (b) => handleAction(container, 'media', b)));
+            bar.appendChild(makeBtn(SVG_TAB, 'Open Highest Quality in New Tab', 'ig-clean-tab-btn', (b) => handleAction(container, 'newtab', b)));
 
             if (isStory) {
-                bar.appendChild(makeBtn(SVG_AT, 'Tagged Profiles in Story', 'ig-clean-at-btn', () => handleAction(container, 'tagged')));
+                bar.appendChild(makeBtn(SVG_AT, 'Tagged Profiles in Story', 'ig-clean-at-btn', (b) => handleAction(container, 'tagged', b)));
             }
 
             container.appendChild(bar);
         }
 
         if (!bar.querySelector('.ig-clean-all-btn')) {
-            bar.appendChild(makeBtn(SVG_ALL, isStory ? 'Open Story / Highlight Picker' : 'Open Visual Media & Thumbnail Picker', 'ig-clean-all-btn', () => handleAction(container, 'all')));
+            bar.appendChild(makeBtn(SVG_ALL, isStory ? 'Open Story / Highlight Picker' : 'Open Visual Media & Thumbnail Picker', 'ig-clean-all-btn', (b) => handleAction(container, 'all', b)));
         }
 
         if (container.querySelector('video')) {
             if (!bar.querySelector('.ig-clean-th-btn')) {
-                bar.appendChild(makeBtn(SVG_TH, 'Download Thumbnail', 'ig-clean-th-btn', () => handleAction(container, 'thumb')));
+                bar.appendChild(makeBtn(SVG_TH, 'Download Thumbnail', 'ig-clean-th-btn', (b) => handleAction(container, 'thumb', b)));
             }
             if (!bar.querySelector('.ig-clean-eye-btn')) {
-                bar.appendChild(makeBtn(SVG_EYE, 'Preview Thumbnail in New Tab', 'ig-clean-eye-btn', () => handleAction(container, 'thumb_newtab')));
+                bar.appendChild(makeBtn(SVG_EYE, 'Preview Thumbnail in New Tab', 'ig-clean-eye-btn', (b) => handleAction(container, 'thumb_newtab', b)));
             }
         } else {
             bar.querySelectorAll('.ig-clean-th-btn, .ig-clean-eye-btn').forEach(b => b.remove());
@@ -1287,9 +2140,39 @@
 
         const bar = document.createElement('div');
         bar.className = 'ig-clean-bar ig-clean-avatar';
-        bar.appendChild(makeBtn(SVG_DL, 'Download HD Profile Picture', '', () => handleAvatarAction(avatarImg, false)));
-        bar.appendChild(makeBtn(SVG_TAB, 'Open HD Profile Picture in New Tab', '', () => handleAvatarAction(avatarImg, true)));
+        bar.appendChild(makeBtn(SVG_DL, 'Download HD Profile Picture', '', (b) => handleAvatarAction(avatarImg, false, b)));
+        bar.appendChild(makeBtn(SVG_TAB, 'Open HD Profile Picture in New Tab', '', (b) => handleAvatarAction(avatarImg, true, b)));
         box.appendChild(bar);
+    }
+
+    function findNonArticleFeedCards() {
+        const main = document.querySelector('section > main');
+        if (!main) return [];
+
+        const cards = new Set();
+        const permalinks = main.querySelectorAll('a[href*="/p/"], a[href*="/reel/"], a[href*="/reels/"]');
+        for (const a of permalinks) {
+            if (a.closest('article')) continue;
+            if (!extractShortcodeFromHref(a.getAttribute('href') || '')) continue;
+            let el = a.parentElement;
+            while (el && el !== main) {
+                const r = el.getBoundingClientRect();
+                const hasMedia = el.querySelector('video') || getPostImages(el).length > 0;
+                // Stop at the tightest post card containing media + permalink without wrapping sibling posts
+                const linkCount = new Set(
+                    [...el.querySelectorAll('a[href*="/p/"], a[href*="/reel/"], a[href*="/reels/"]')]
+                        .map(x => extractShortcodeFromHref(x.getAttribute('href') || ''))
+                        .filter(Boolean)
+                ).size;
+                if (linkCount > 1) break;
+                if (hasMedia && r.width >= 260 && r.height >= 260) {
+                    cards.add(el);
+                    break;
+                }
+                el = el.parentElement;
+            }
+        }
+        return [...cards];
     }
 
     function scanAndAttach() {
@@ -1297,16 +2180,30 @@
         autoClickViewStoryConfirm();
         injectProfileAvatarButton();
 
+        // Standard feed & dialog <article> posts
         document.querySelectorAll('article').forEach(art => {
             if (art.querySelector('video, img')) injectButtons(art);
         });
 
-        document.querySelectorAll('section > main hr').forEach(hr => {
-            const root = hr.parentElement?.parentElement?.parentElement?.parentElement;
-            if (root && !root.querySelector('article') && !root.querySelector('.ig-clean-bar')) {
-                injectButtons(root);
+        // Single-post foreground <hr> layout (strict selector matching ig-helper, never random feed dividers)
+        if (/^\/(?:[^/]+\/)?(?:p|reel|reels)\//.test(location.pathname)) {
+            const hrs = document.querySelectorAll('section > main > div > div > div > div > div > hr');
+            for (const hr of hrs) {
+                if (hr.getClientRects().length === 0) continue;
+                const root = hr.parentElement?.parentElement?.parentElement?.parentElement;
+                if (root && !root.querySelector('article') && root.querySelector('video, img')) {
+                    injectButtons(root);
+                    break;
+                }
             }
-        });
+        }
+
+        // Fallback for non-<article> homepage feed A/B layouts (handles mixed feeds too)
+        if (location.pathname === '/') {
+            findNonArticleFeedCards().forEach(card => {
+                if (!card.querySelector('.ig-clean-bar')) injectButtons(card);
+            });
+        }
 
         if (location.pathname.startsWith('/reels/')) {
             document.querySelectorAll('section video').forEach(v => {
@@ -1363,7 +2260,7 @@
                 border: none;
                 background: transparent;
                 color: #fff;
-                opacity: 0.8;
+                opacity: 0.82;
                 display: flex;
                 align-items: center;
                 justify-content: center;
@@ -1374,6 +2271,15 @@
             .ig-clean-btn:hover {
                 opacity: 1;
                 transform: scale(1.1);
+            }
+            .ig-clean-btn.is-loading {
+                opacity: 0.55;
+                pointer-events: none;
+                animation: igCleanPulse 0.8s ease-in-out infinite;
+            }
+            @keyframes igCleanPulse {
+                0%, 100% { transform: scale(1); opacity: 0.5; }
+                50% { transform: scale(1.12); opacity: 1; }
             }
             .ig-clean-modal-backdrop {
                 position: fixed;
@@ -1421,6 +2327,7 @@
             .ig-clean-modal-actions {
                 display: flex;
                 align-items: center;
+                flex-wrap: wrap;
                 gap: 10px;
                 padding: 10px 16px;
                 border-bottom: 1px solid #2e3036;
@@ -1537,12 +2444,44 @@
         });
 
         scanAndAttach();
-        let timer = null;
-        const obs = new MutationObserver(() => {
-            clearTimeout(timer);
-            timer = setTimeout(scanAndAttach, 200);
+
+        let scanTimer = null;
+        const scheduleScan = (delay = 150) => {
+            clearTimeout(scanTimer);
+            scanTimer = setTimeout(scanAndAttach, delay);
+        };
+
+        const relevantMutation = (mutations) => {
+            for (const m of mutations) {
+                for (const node of m.addedNodes) {
+                    if (node.nodeType !== 1) continue;
+                    const tag = node.tagName;
+                    if (tag === 'ARTICLE' || tag === 'VIDEO' || tag === 'IMG' || tag === 'SCRIPT' || tag === 'SECTION' || tag === 'MAIN') {
+                        return true;
+                    }
+                    if (node.querySelector?.('article, video, img, script[type="application/json"], hr')) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        };
+
+        const obs = new MutationObserver((mutations) => {
+            if (relevantMutation(mutations)) scheduleScan(150);
         });
         obs.observe(document.body, { childList: true, subtree: true });
+
+        window.addEventListener('popstate', () => {
+            cachedTokens = null;
+            scheduleScan(120);
+        });
+        if (window.navigation && typeof window.navigation.addEventListener === 'function') {
+            window.navigation.addEventListener('currententrychange', () => {
+                cachedTokens = null;
+                scheduleScan(120);
+            });
+        }
     }
 
     if (document.readyState === 'loading') {
