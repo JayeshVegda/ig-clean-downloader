@@ -6,27 +6,27 @@ A fast, lightweight Tampermonkey userscript for Instagram that downloads or prev
 
 ## Key Features
 
-- **Highest-Resolution Media Always:** Automatically picks the largest `width × height` (and highest-bandwidth DASH fallback) candidate for every photo, video, Reel, Story, Highlight, and HD profile picture.
+- **Highest-Resolution Media Always:** Automatically picks the largest `width × height` (prefers untransformed originals over `stp`-resized variants, with highest-bandwidth DASH fallback) for every photo, video, Reel, Story, Highlight, and HD profile picture.
 - **Separate New-Tab Previews:**
   - Open **Photos / Videos / Reels / Stories** directly in a new tab (`↗`).
   - Open **Video Thumbnails** in a new tab (`👁`) with a dedicated preview button.
   - Open **HD Profile Pictures** in a new tab (`↗`).
 - **One-Click Download + Thumbnail Picker Modal:**
-  - Instant 1-click download (`↓`) for the currently visible photo/video.
+  - Instant 1-click download (`↓`) for the currently visible photo/video, and dedicated **Download Thumbnail (`🖼`)** for video posts, Reels, and video Stories.
   - **Visual Media & Thumbnail Picker (`☁️`):** Opens a clean dark modal showing all slides, photos, videos, and video thumbnails for any Post, Carousel, Reel, or Story/Highlight—with checkboxes, **Select All**, **Download Selected**, **Download All**, **Save All Videos**, **Save All Thumbnails**, and per-card video thumbnail buttons (`🖼` / `👁`).
-- **EXIF Metadata Injection:** Automatically embeds the original post/story **Date & Time** (`DateTimeOriginal`), **Artist** (`@username`), and **Source URL** into downloaded `.jpg` files via `piexifjs` so photo libraries sort them by original publish date.
-- **Smart Filenames:** Saves files cleanly as `username_YYYY-MM-DD_shortcode.mp4` (or `.jpg` / `_thumb.jpg`).
+- **Fast, Reliable Native Downloads:** Downloads photos, videos, thumbnails, stories, and avatars directly via `GM_download` (with `GM_xmlhttpRequest` → blob fallback) for reliable saving in Chrome, Brave, Edge, and Firefox—including Chromium MV3 and mobile-emulated tabs.
+- **Smart Filenames:** Saves files cleanly with the original publish date as `username_YYYY-MM-DD_shortcode.mp4` (or `.jpg` / `_thumb.jpg`).
 - **Story Tagged-Profiles Popup (`@`):** Lists accounts mentioned or tagged in the current Story/Highlight with clickable profile links.
 - **Auto-Skip "View Story" Gate:** Automatically clicks Instagram's *"View story"* confirmation prompt when opening story links.
 - **Native Video Controls & Volume Memory:** Right-click any video (Post, Reel, or Story) to toggle the native HTML5 seek bar; right-click again to restore Instagram's overlay. Volume preferences are saved across videos.
-- **Zero-Hang Extraction Pipeline:** Passively reads Instagram's own GraphQL/API JSON and React Fiber state first, falling back to authenticated `/api/v1/` only when needed.
+- **Zero-Hang Extraction Pipeline:** Passively indexes Instagram's SSR JSON, streaming NDJSON, GraphQL responses, and React Fiber state first, falling back to authenticated Polaris Web GraphQL (`PolarisPostRootQuery`, Stories, Highlights, Profiles) and `/api/v1/` REST + permalink HTML only when needed.
 
 ---
 
 ## Installation
 
 1. Install **[Tampermonkey](https://www.tampermonkey.net/)** (Chrome, Edge, Brave, or Firefox).
-2. Download or open **`ig-clean-downloader.user.js`** from the [Releases](https://github.com/mandy321/ig-clean-downloader/releases) page (or raw file) and click **Install**.
+2. Click to install the latest release directly: **[Install ig-clean-downloader.user.js](https://github.com/mandy321/ig-clean-downloader/releases/latest/download/ig-clean-downloader.user.js)** (or pick a version from [Releases](https://github.com/mandy321/ig-clean-downloader/releases)).
 3. Refresh `instagram.com`.
 
 ---
