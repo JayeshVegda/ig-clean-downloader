@@ -1,10 +1,10 @@
 // ==UserScript==
-// @name         IG Clean Downloader (HQ Media, Thumbnails, Avatars, EXIF & Picker)
+// @name         IG Clean Downloader (HQ Media, Thumbnails, Avatars & Picker)
 // @namespace    https://github.com/mandy321/ig-clean-downloader
-// @version      1.5.5
+// @version      1.5.6
 // @author       mandy321
 // @license      MIT
-// @description  Download or preview in a new tab the highest-quality Instagram posts, carousels, reels, stories, highlights, video thumbnails, and HD profile pictures, with thumbnail picker modal, EXIF injection, story tagged profiles, and native video controls.
+// @description  Download or preview in a new tab the highest-quality Instagram posts, carousels, reels, stories, highlights, video thumbnails, and HD profile pictures, with thumbnail picker modal, story tagged profiles, and native video controls.
 // @icon         https://www.google.com/s2/favicons?domain=www.instagram.com&sz=32
 // @homepageURL  https://github.com/mandy321/ig-clean-downloader
 // @supportURL   https://github.com/mandy321/ig-clean-downloader/issues
@@ -2193,6 +2193,25 @@
             }
         } else {
             bar.querySelectorAll('.ig-clean-th-btn, .ig-clean-eye-btn').forEach(b => b.remove());
+        }
+
+        if (!isStory) {
+            const cRect = container.getBoundingClientRect();
+            const mediaEl = getPostImages(container).find(img => {
+                const r = img.getBoundingClientRect();
+                return r.width >= 180 && r.height >= 180;
+            }) || [...container.querySelectorAll('video')].find(v => {
+                const r = v.getBoundingClientRect();
+                return r.width >= 180 && r.height >= 180;
+            });
+            const mRect = mediaEl?.getBoundingClientRect();
+            if (container.closest?.('[role="dialog"]') && mRect && mRect.width >= 180 && (cRect.right - mRect.right) > 120) {
+                bar.style.top = `${Math.max(12, Math.round(mRect.top - cRect.top + 12))}px`;
+                bar.style.right = `${Math.max(12, Math.round(cRect.right - mRect.right + 12))}px`;
+            } else {
+                bar.style.top = '';
+                bar.style.right = '';
+            }
         }
     }
 
