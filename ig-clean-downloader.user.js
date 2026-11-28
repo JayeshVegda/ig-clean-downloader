@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IG Clean Downloader (HQ Media, Thumbnails, Avatars, EXIF & Picker)
 // @namespace    https://github.com/mandy321/ig-clean-downloader
-// @version      1.5.2
+// @version      1.5.3
 // @author       mandy321
 // @license      MIT
 // @description  Download or preview in a new tab the highest-quality Instagram posts, carousels, reels, stories, highlights, video thumbnails, and HD profile pictures, with thumbnail picker modal, EXIF injection, story tagged profiles, and native video controls.
@@ -12,7 +12,6 @@
 // @updateURL    https://github.com/mandy321/ig-clean-downloader/releases/latest/download/ig-clean-downloader.user.js
 // @match        https://*.instagram.com/*
 // @run-at       document-start
-// @require      https://cdn.jsdelivr.net/npm/piexifjs@1.0.6/piexif.min.js
 // @grant        GM_addStyle
 // @grant        GM_download
 // @grant        GM_openInTab
@@ -30,7 +29,6 @@
     'use strict';
 
     const IG_APP_ID_FALLBACK = '936619743392459';
-    const ENABLE_EXIF = true;
     const MAX_INDEX_DEPTH = 36;
     const HASTE_ALPHABET = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_';
     const IG_SHORTCODE_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
@@ -1274,60 +1272,11 @@
         return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     }
 
-    function formatExifDate(d) {
-        if (!d) return null;
-        return `${d.getFullYear()}:${String(d.getMonth() + 1).padStart(2, '0')}:${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
-    }
-
     function sanitizeFilename(name) {
         return String(name || 'instagram_media')
             .replace(/[\\/:*?"<>|]+/g, '_')
             .replace(/\s+/g, '_')
             .slice(0, 180);
-    }
-
-    function uint8ToBase64(bytes) {
-        let bin = '';
-        const chunk = 0x8000;
-        for (let i = 0; i < bytes.length; i += chunk) {
-            bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
-        }
-        return btoa(bin);
-    }
-
-    function dataUrlToBlob(dataUrl, mime = 'image/jpeg') {
-        const bin = atob(dataUrl.split(',')[1]);
-        const arr = new Uint8Array(bin.length);
-        for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-        return new Blob([arr], { type: mime });
-    }
-
-    function injectExifIntoJpegBytes(bytes, exifMeta) {
-        if (!bytes || bytes.length < 4 || bytes[0] !== 0xFF || bytes[1] !== 0xD8) {
-            return { dataUrl: null, blob: new Blob([bytes || new Uint8Array(0)], { type: 'application/octet-stream' }), exifApplied: false };
-        }
-        const rawDataUrl = `data:image/jpeg;base64,${uint8ToBase64(bytes)}`;
-        if (typeof piexif === 'undefined' || !exifMeta || !ENABLE_EXIF) {
-            return { dataUrl: rawDataUrl, blob: new Blob([bytes], { type: 'image/jpeg' }), exifApplied: false };
-        }
-        try {
-            const zeroth = {};
-            const exif = {};
-            const exifStr = formatExifDate(exifMeta.date);
-            if (exifStr) {
-                zeroth[piexif.ImageIFD.DateTime] = exifStr;
-                exif[piexif.ExifIFD.DateTimeOriginal] = exifStr;
-                exif[piexif.ExifIFD.DateTimeDigitized] = exifStr;
-            }
-            if (exifMeta.username) zeroth[piexif.ImageIFD.Artist] = `@${exifMeta.username}`;
-            if (exifMeta.sourceUrl) zeroth[piexif.ImageIFD.ImageDescription] = exifMeta.sourceUrl;
-            const exifBytes = piexif.dump({ '0th': zeroth, Exif: exif });
-            const updatedDataUrl = piexif.insert(exifBytes, rawDataUrl);
-            return { dataUrl: updatedDataUrl, blob: null, exifApplied: true };
-        } catch (err) {
-            console.warn('[IG Clean] EXIF injection skipped:', err);
-            return { dataUrl: rawDataUrl, blob: new Blob([bytes], { type: 'image/jpeg' }), exifApplied: false };
-        }
     }
 
     function triggerBlobDownload(blob, filename) {
@@ -1353,138 +1302,61 @@
         }
     }
 
-    function downloadFile(url, filename, exifMeta = null) {
+    function downloadFile(url, filename) {
         if (!url) return alert('Could not find media URL.');
         const safeName = sanitizeFilename(filename);
-        const isJpg = safeName.toLowerCase().endsWith('.jpg') || safeName.toLowerCase().endsWith('.jpeg');
+        const isImg = /\.(jpe?g|png|webp)$/i.test(safeName);
 
-        const directGmDownload = () => {
-            if (typeof GM_download === 'function') {
-                try {
-                    console.log('[IG Clean] Downloading via GM_download(https):', safeName);
-                    GM_download({
-                        url,
-                        name: safeName,
-                        saveAs: false,
-                        onerror: (err) => {
-                            console.warn('[IG Clean] GM_download(https) failed, opening tab:', err);
-                            openUrlInNewTab(url);
-                        },
-                        ontimeout: () => {
-                            console.warn('[IG Clean] GM_download(https) timed out, opening tab');
-                            openUrlInNewTab(url);
-                        }
-                    });
-                    return;
-                } catch (err) {
-                    console.warn('[IG Clean] GM_download(https) threw:', err);
-                }
-            }
-            openUrlInNewTab(url);
-        };
-
-        const savePreparedJpeg = (prepared) => {
-            const fallbackToBlobOrUrl = () => {
-                try {
-                    const outBlob = prepared.blob || (prepared.dataUrl ? dataUrlToBlob(prepared.dataUrl, 'image/jpeg') : null);
-                    if (outBlob) {
-                        console.log('[IG Clean] Saving via blob <a download>:', safeName);
-                        triggerBlobDownload(outBlob, safeName);
-                        return;
-                    }
-                } catch (err) {
-                    console.warn('[IG Clean] Blob download fallback failed:', err);
-                }
-                directGmDownload();
-            };
-
-            // In Chrome/Brave MV3, GM_download works reliably with self-contained data: URLs
-            if (prepared.dataUrl && typeof GM_download === 'function') {
-                try {
-                    console.log('[IG Clean] Downloading via GM_download(data:):', { name: safeName, exif: prepared.exifApplied });
-                    GM_download({
-                        url: prepared.dataUrl,
-                        name: safeName,
-                        saveAs: false,
-                        onerror: (err) => {
-                            console.warn('[IG Clean] GM_download(data:) failed, falling back to blob:', err);
-                            fallbackToBlobOrUrl();
-                        },
-                        ontimeout: () => {
-                            console.warn('[IG Clean] GM_download(data:) timed out, falling back to blob');
-                            fallbackToBlobOrUrl();
-                        }
-                    });
-                    return;
-                } catch (err) {
-                    console.warn('[IG Clean] GM_download(data:) threw:', err);
-                }
-            }
-            fallbackToBlobOrUrl();
-        };
-
-        const fetchBufferAndSave = (onFail = directGmDownload) => {
-            if (typeof GM_xmlhttpRequest !== 'function') return onFail();
-            console.log('[IG Clean] Fetching via GM_xmlhttpRequest:', { name: safeName, isJpg });
+        const fetchBufferAndSave = () => {
+            if (typeof GM_xmlhttpRequest !== 'function') return openUrlInNewTab(url);
+            console.log('[IG Clean] Fetching fallback via GM_xmlhttpRequest:', safeName);
             GM_xmlhttpRequest({
                 method: 'GET',
                 url,
                 responseType: 'arraybuffer',
-                headers: isJpg ? { Accept: 'image/jpeg,image/png,*/*;q=0.8' } : undefined,
-                timeout: isJpg ? 30000 : 120000,
+                timeout: isImg ? 30000 : 120000,
                 onload: async (res) => {
                     if (res.status >= 400 || !res.response) {
                         console.warn('[IG Clean] GM_xmlhttpRequest HTTP error:', res.status);
-                        return onFail();
+                        return openUrlInNewTab(url);
                     }
                     try {
                         let buf = res.response;
                         if (buf instanceof Blob) buf = await buf.arrayBuffer();
-                        if (!buf || !buf.byteLength) {
-                            console.warn('[IG Clean] GM_xmlhttpRequest empty response');
-                            return onFail();
-                        }
-                        const bytes = new Uint8Array(buf);
-                        if (isJpg) {
-                            savePreparedJpeg(injectExifIntoJpegBytes(bytes, exifMeta));
-                        } else {
-                            console.log('[IG Clean] Saving video via blob <a download>:', safeName);
-                            triggerBlobDownload(new Blob([bytes], { type: 'video/mp4' }), safeName);
-                        }
+                        if (!buf || !buf.byteLength) return openUrlInNewTab(url);
+                        const mime = isImg ? 'image/jpeg' : 'video/mp4';
+                        console.log('[IG Clean] Saving fallback via blob <a download>:', safeName);
+                        triggerBlobDownload(new Blob([buf], { type: mime }), safeName);
                     } catch (err) {
                         console.warn('[IG Clean] Buffer save error:', err);
-                        onFail();
+                        openUrlInNewTab(url);
                     }
                 },
                 onerror: (err) => {
                     console.warn('[IG Clean] GM_xmlhttpRequest error:', err);
-                    onFail();
+                    openUrlInNewTab(url);
                 },
                 ontimeout: () => {
                     console.warn('[IG Clean] GM_xmlhttpRequest timeout');
-                    onFail();
+                    openUrlInNewTab(url);
                 }
             });
         };
 
-        if (isJpg && exifMeta && ENABLE_EXIF && typeof piexif !== 'undefined') {
-            return fetchBufferAndSave(directGmDownload);
-        }
-
         if (typeof GM_download === 'function') {
             try {
-                console.log('[IG Clean] Downloading via GM_download(https):', safeName);
+                console.log('[IG Clean] Downloading via GM_download:', safeName);
                 GM_download({
                     url,
                     name: safeName,
                     saveAs: false,
                     onerror: (err) => {
-                        console.warn('[IG Clean] GM_download(https) failed, trying GM_xmlhttpRequest:', err);
-                        fetchBufferAndSave(() => openUrlInNewTab(url));
+                        console.warn('[IG Clean] GM_download failed, trying GM_xmlhttpRequest:', err);
+                        fetchBufferAndSave();
                     },
                     ontimeout: () => {
-                        console.warn('[IG Clean] GM_download(https) timed out, trying GM_xmlhttpRequest');
-                        fetchBufferAndSave(() => openUrlInNewTab(url));
+                        console.warn('[IG Clean] GM_download timed out, trying GM_xmlhttpRequest');
+                        fetchBufferAndSave();
                     }
                 });
                 return;
@@ -1492,7 +1364,7 @@
                 console.warn('[IG Clean] GM_download threw:', err);
             }
         }
-        fetchBufferAndSave(() => openUrlInNewTab(url));
+        fetchBufferAndSave();
     }
 
     // -------------------------------------------------------------------------
@@ -1602,7 +1474,7 @@
             dlOne.type = 'button';
             dlOne.title = 'Save Highest Quality';
             dlOne.textContent = '↓ Save';
-            dlOne.addEventListener('click', () => downloadFile(entry.url, entry.filename, entry.exifMeta));
+            dlOne.addEventListener('click', () => downloadFile(entry.url, entry.filename));
 
             const openOne = document.createElement('button');
             openOne.type = 'button';
@@ -1620,7 +1492,7 @@
                 dlThumb.textContent = '🖼';
                 dlThumb.addEventListener('click', () => {
                     const fallbackThumbName = `${entry.filename.replace(/\.(mp4|jpe?g)$/i, '')}_thumb.jpg`;
-                    downloadFile(entry.thumbUrl, entry.thumbFilename || fallbackThumbName, entry.exifMeta);
+                    downloadFile(entry.thumbUrl, entry.thumbFilename || fallbackThumbName);
                 });
 
                 const viewThumb = document.createElement('button');
@@ -1645,7 +1517,7 @@
 
         const batchSave = (list) => {
             list.forEach((entry, i) => {
-                setTimeout(() => downloadFile(entry.url, entry.filename, entry.exifMeta), i * 450);
+                setTimeout(() => downloadFile(entry.url, entry.filename), i * 450);
             });
             closeModals();
         };
@@ -1666,8 +1538,7 @@
                 .filter(e => e.thumbUrl || !e.isVideo)
                 .map(e => ({
                     url: e.thumbUrl || e.url,
-                    filename: e.isVideo ? (e.thumbFilename || `${e.filename.replace(/\.(mp4|jpe?g)$/i, '')}_thumb.jpg`) : e.filename,
-                    exifMeta: e.exifMeta
+                    filename: e.isVideo ? (e.thumbFilename || `${e.filename.replace(/\.(mp4|jpe?g)$/i, '')}_thumb.jpg`) : e.filename
                 }));
             if (!thumbEntries.length) return alert('No thumbnails found.');
             batchSave(thumbEntries);
@@ -1774,7 +1645,7 @@
 
             const finalUrl = url || headerImg?.src;
             if (openInTab) return openUrlInNewTab(finalUrl);
-            downloadFile(finalUrl, `${username}_avatar.jpg`, { username, sourceUrl: `https://www.instagram.com/${username}/` });
+            downloadFile(finalUrl, `${username}_avatar.jpg`);
         } finally {
             triggerBtn?.classList.remove('is-loading');
         }
@@ -1794,12 +1665,7 @@
                 thumbUrl: iUrl,
                 previewUrl: iUrl || vUrl,
                 filename: `${prefix}.${vUrl ? 'mp4' : 'jpg'}`,
-                thumbFilename: `${prefix}_thumb.jpg`,
-                exifMeta: {
-                    date: getTimestampDate(sItem, container),
-                    username: uname,
-                    sourceUrl: location.href
-                }
+                thumbFilename: `${prefix}_thumb.jpg`
             };
         }).filter(e => e.url);
     }
@@ -1827,12 +1693,12 @@
         return { video, imgs: allImgs, bestImgUrl, videoSrc, thumbUrl: video?.poster || bestImgUrl };
     }
 
-    function dispatchResolvedUrls({ videoUrl, imageUrl, mode, baseName, exifMeta }) {
+    function dispatchResolvedUrls({ videoUrl, imageUrl, mode, baseName }) {
         if (mode === 'thumb_newtab') return openUrlInNewTab(imageUrl);
         if (mode === 'newtab') return openUrlInNewTab(videoUrl || imageUrl);
-        if (mode === 'thumb') return downloadFile(imageUrl, `${baseName}_thumb.jpg`, exifMeta);
+        if (mode === 'thumb') return downloadFile(imageUrl, `${baseName}_thumb.jpg`);
         if (videoUrl) return downloadFile(videoUrl, `${baseName}.mp4`);
-        return downloadFile(imageUrl, `${baseName}.jpg`, exifMeta);
+        return downloadFile(imageUrl, `${baseName}.jpg`);
     }
 
     async function handleStoryAction(container, mode) {
@@ -1903,14 +1769,12 @@
         const dateStr = formatDatePrefix(item, storyScope);
         const sid = storyId || item.pk || 'item';
         const prefix = [username, dateStr, 'story', sid].filter(Boolean).join('_');
-        const exifMeta = { date: getTimestampDate(item, storyScope), username, sourceUrl: location.href };
 
         return dispatchResolvedUrls({
             videoUrl: pickBestVideo(item),
             imageUrl: pickBestImage(item),
             mode,
-            baseName: prefix,
-            exifMeta
+            baseName: prefix
         });
     }
 
@@ -1975,12 +1839,7 @@
                             thumbUrl: iUrl,
                             previewUrl: iUrl || vUrl,
                             filename: `${base}.${vUrl ? 'mp4' : 'jpg'}`,
-                            thumbFilename: `${base}_thumb.jpg`,
-                            exifMeta: {
-                                date: getTimestampDate(slide, container) || getTimestampDate(media, container),
-                                username,
-                                sourceUrl: shortcode ? `https://www.instagram.com/p/${shortcode}/` : location.href
-                            }
+                            thumbFilename: `${base}_thumb.jpg`
                         };
                     }).filter(e => e.url);
 
@@ -1992,11 +1851,6 @@
                     const base = [username, dateStr, shortcode || Date.now()].filter(Boolean).join('_');
                     const vUrl = pickBestVideo(activeItem);
                     const iUrl = pickBestImage(activeItem);
-                    const exifMeta = {
-                        date: getTimestampDate(activeItem, container) || getTimestampDate(media, container),
-                        username,
-                        sourceUrl: shortcode ? `https://www.instagram.com/p/${shortcode}/` : location.href
-                    };
 
                     const entries = [];
                     if (vUrl) {
@@ -2007,8 +1861,7 @@
                             thumbUrl: iUrl,
                             previewUrl: iUrl || vUrl,
                             filename: `${base}.mp4`,
-                            thumbFilename: `${base}_thumb.jpg`,
-                            exifMeta
+                            thumbFilename: `${base}_thumb.jpg`
                         });
                     }
                     if (iUrl) {
@@ -2018,8 +1871,7 @@
                             url: iUrl,
                             thumbUrl: iUrl,
                             previewUrl: iUrl,
-                            filename: vUrl ? `${base}_thumb.jpg` : `${base}.jpg`,
-                            exifMeta
+                            filename: vUrl ? `${base}_thumb.jpg` : `${base}.jpg`
                         });
                     }
                     if (entries.length) return openPickerModal(`Post ${shortcode || ''}`, entries);
@@ -2037,8 +1889,7 @@
                         thumbUrl,
                         previewUrl: thumbUrl,
                         filename: `${base}.mp4`,
-                        thumbFilename: `${base}_thumb.jpg`,
-                        exifMeta: null
+                        thumbFilename: `${base}_thumb.jpg`
                     });
                 }
                 const seenSrc = new Set();
@@ -2051,8 +1902,7 @@
                         url: src,
                         thumbUrl: src,
                         previewUrl: src,
-                        filename: `${base}${videoSrc ? '_thumb' : `_${entries.length + 1}`}.jpg`,
-                        exifMeta: null
+                        filename: `${base}${videoSrc ? '_thumb' : `_${entries.length + 1}`}.jpg`
                     });
                 });
                 if (entries.length) return openPickerModal(`Post ${shortcode || ''}`, entries);
@@ -2062,11 +1912,6 @@
             const dateStr = formatDatePrefix(activeItem, container) || formatDatePrefix(media, container);
             const slideTag = Array.isArray(media?.carousel_media) ? `${slideIndex + 1}` : null;
             const baseName = [username, dateStr, shortcode || Date.now(), slideTag].filter(Boolean).join('_');
-            const exifMeta = {
-                date: getTimestampDate(activeItem, container) || getTimestampDate(media, container),
-                username,
-                sourceUrl: shortcode ? `https://www.instagram.com/p/${shortcode}/` : location.href
-            };
 
             const resolvedVideo = pickBestVideo(activeItem);
             const resolvedImage = pickBestImage(activeItem);
@@ -2078,8 +1923,7 @@
                     videoUrl: resolvedVideo,
                     imageUrl: resolvedImage,
                     mode,
-                    baseName,
-                    exifMeta
+                    baseName
                 });
             }
 
@@ -2091,8 +1935,7 @@
                 videoUrl: videoSrc,
                 imageUrl: isThumbMode ? thumbUrl : bestImgUrl,
                 mode,
-                baseName,
-                exifMeta
+                baseName
             });
         } finally {
             triggerBtn?.classList.remove('is-loading');
