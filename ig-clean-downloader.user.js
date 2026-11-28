@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IG Clean Downloader (HQ Media, Thumbnails, Avatars, EXIF & Picker)
 // @namespace    https://github.com/mandy321/ig-clean-downloader
-// @version      1.5.0
+// @version      1.5.1
 // @author       mandy321
 // @license      MIT
 // @description  Download or preview in a new tab the highest-quality Instagram posts, carousels, reels, stories, highlights, video thumbnails, and HD profile pictures, with thumbnail picker modal, EXIF injection, story tagged profiles, and native video controls.
@@ -1009,7 +1009,7 @@
 
             const src = img.getAttribute('src') || img.currentSrc || '';
             if (!src || src.startsWith('data:')) return false;
-            if (/_[sp](\d+)x\1(?!\d)|\/s(?:64x64|100x100|150x150|320x320)\//.test(src)) return false;
+            if (/_[sp](?:16|24|32|40|44|48|50|64|75|80|96|100|120|150|200|240|320)x\d+(?!\d)|\/s(?:64x64|100x100|150x150|320x320)\//.test(src)) return false;
 
             const r = img.getBoundingClientRect();
             if (r.width > 0 && r.width <= 80 && r.height > 0 && r.height <= 80) return false;
@@ -1365,16 +1365,17 @@
             openUrlInNewTab(url);
         };
 
-        const fetchBlobAndSave = () => {
-            if (typeof GM_xmlhttpRequest !== 'function') return directGmDownload();
+        const fetchBlobAndSave = (onFail = directGmDownload) => {
+            if (typeof GM_xmlhttpRequest !== 'function') return onFail();
             GM_xmlhttpRequest({
                 method: 'GET',
                 url,
                 responseType: 'blob',
-                timeout: 15000,
+                headers: isJpg ? { Accept: 'image/jpeg,image/png,*/*;q=0.8' } : undefined,
+                timeout: isJpg ? 30000 : 120000,
                 onload: async (res) => {
                     if (res.status >= 400 || !res.response || !res.response.size) {
-                        return directGmDownload();
+                        return onFail();
                     }
                     try {
                         let blob = res.response;
@@ -1383,16 +1384,16 @@
                         }
                         triggerBlobDownload(blob, safeName);
                     } catch (_) {
-                        directGmDownload();
+                        onFail();
                     }
                 },
-                onerror: directGmDownload,
-                ontimeout: directGmDownload
+                onerror: onFail,
+                ontimeout: onFail
             });
         };
 
         if (isJpg && exifMeta && ENABLE_EXIF && typeof piexif !== 'undefined') {
-            return fetchBlobAndSave();
+            return fetchBlobAndSave(directGmDownload);
         }
 
         if (typeof GM_download === 'function') {
@@ -1401,13 +1402,13 @@
                     url,
                     name: safeName,
                     saveAs: false,
-                    onerror: fetchBlobAndSave,
-                    ontimeout: fetchBlobAndSave
+                    onerror: () => fetchBlobAndSave(() => openUrlInNewTab(url)),
+                    ontimeout: () => fetchBlobAndSave(() => openUrlInNewTab(url))
                 });
                 return;
             } catch (_) {}
         }
-        fetchBlobAndSave();
+        fetchBlobAndSave(() => openUrlInNewTab(url));
     }
 
     // -------------------------------------------------------------------------
@@ -1533,7 +1534,10 @@
                 dlThumb.type = 'button';
                 dlThumb.title = 'Save Video Thumbnail';
                 dlThumb.textContent = '🖼';
-                dlThumb.addEventListener('click', () => downloadFile(entry.thumbUrl, entry.thumbFilename || `${entry.filename}_thumb.jpg`, entry.exifMeta));
+                dlThumb.addEventListener('click', () => {
+                    const fallbackThumbName = `${entry.filename.replace(/\.(mp4|jpe?g)$/i, '')}_thumb.jpg`;
+                    downloadFile(entry.thumbUrl, entry.thumbFilename || fallbackThumbName, entry.exifMeta);
+                });
 
                 const viewThumb = document.createElement('button');
                 viewThumb.type = 'button';
@@ -1578,7 +1582,7 @@
                 .filter(e => e.thumbUrl || !e.isVideo)
                 .map(e => ({
                     url: e.thumbUrl || e.url,
-                    filename: e.isVideo ? (e.thumbFilename || `${e.filename}_thumb.jpg`) : e.filename,
+                    filename: e.isVideo ? (e.thumbFilename || `${e.filename.replace(/\.(mp4|jpe?g)$/i, '')}_thumb.jpg`) : e.filename,
                     exifMeta: e.exifMeta
                 }));
             if (!thumbEntries.length) return alert('No thumbnails found.');
@@ -1765,7 +1769,11 @@
 
         let tray = enrichTray((trayKey ? storyTrays.get(trayKey) : null) || findStoryTrayInReactFiber(container));
         const hasDomVideo = !!container.querySelector('video');
-        const needsTrayFetch = !tray.length || (hasDomVideo && !tray.some(i => pickBestVideo(i)));
+        const isThumbMode = (mode === 'thumb' || isThumbNewTab);
+        const needsTrayFetch =
+            !tray.length ||
+            (isThumbMode && !tray.some(i => pickBestImage(i))) ||
+            (hasDomVideo && !isThumbMode && !tray.some(i => pickBestVideo(i)));
 
         if (needsTrayFetch && (highlightId || storyUserFromUrl)) {
             const fetchedTray = await fetchStoryTraySmart(highlightId || storyUserFromUrl);
@@ -1777,7 +1785,8 @@
 
         if (mode === 'all') {
             if (!tray.length) return alert('Could not find story/highlight tray items.');
-            return openPickerModal('Story / Highlight Picker', buildStoryPickerEntries(tray, container));
+            const storyScope = container.closest?.('section') || container;
+            return openPickerModal('Story / Highlight Picker', buildStoryPickerEntries(tray, storyScope));
         }
 
         let item = (storyId && mediaById.get(storyId)) ? mediaById.get(storyId) : null;
@@ -1788,7 +1797,11 @@
             return openTaggedProfilesModal(extractTaggedProfilesFromItem(item));
         }
 
-        if (!hasUsableMedia(item) || (hasDomVideo && mode !== 'thumb' && !isThumbNewTab && !pickBestVideo(item))) {
+        if (
+            !hasUsableMedia(item) ||
+            (isThumbMode && !pickBestImage(item)) ||
+            (hasDomVideo && !isThumbMode && !pickBestVideo(item))
+        ) {
             const { videoSrc, bestImgUrl, thumbUrl } = buildDomFallbackUrls(container);
             const fallbackThumb = thumbUrl || bestImgUrl;
             const fallbackMedia = videoSrc || bestImgUrl;
@@ -1799,11 +1812,14 @@
             return downloadFile(bestImgUrl, `story_${storyId || Date.now()}.jpg`);
         }
 
-        const username = getUsernameFromContainer(container, item);
-        const dateStr = formatDatePrefix(item, container);
+        const storyScope = container.closest?.('section') || container;
+        const username = (storyUserFromUrl && storyUserFromUrl !== 'highlights')
+            ? storyUserFromUrl
+            : getUsernameFromContainer(storyScope, item);
+        const dateStr = formatDatePrefix(item, storyScope);
         const sid = storyId || item.pk || 'item';
         const prefix = [username, dateStr, 'story', sid].filter(Boolean).join('_');
-        const exifMeta = { date: getTimestampDate(item, container), username, sourceUrl: location.href };
+        const exifMeta = { date: getTimestampDate(item, storyScope), username, sourceUrl: location.href };
 
         return dispatchResolvedUrls({
             videoUrl: pickBestVideo(item),
@@ -1842,11 +1858,12 @@
             const hasNeededMedia = (item) => {
                 if (!item) return false;
                 if (mode === 'all') {
-                    return Array.isArray(item.carousel_media)
-                        ? item.carousel_media.every(hasUsableMedia)
-                        : hasUsableMedia(item);
+                    if (Array.isArray(item.carousel_media)) return item.carousel_media.every(hasUsableMedia);
+                    if (hasDomVideo && !pickBestVideo(item)) return false;
+                    return hasUsableMedia(item);
                 }
-                if (!isThumbMode && hasDomVideo) return !!pickBestVideo(item);
+                if (isThumbMode) return !!pickBestImage(item);
+                if (hasDomVideo) return !!pickBestVideo(item);
                 return !!(pickBestImage(item) || pickBestVideo(item));
             };
 
