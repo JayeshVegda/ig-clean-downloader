@@ -1,5 +1,3 @@
-<div align="center">
-
 # IG Clean Downloader
 
 **Download & preview Instagram's highest-quality Photos, Reels, Carousels, Stories, Highlights, Thumbnails & Exact Video Frames — with zero ads, zero tracking, and zero bloat.**
@@ -13,8 +11,6 @@
 [![License](https://img.shields.io/github/license/mandy321/ig-clean-downloader?style=for-the-badge&color=6c757d)](https://github.com/mandy321/ig-clean-downloader/blob/main/LICENSE)
 
 **[⚡ 1-Click Install (GitHub)](https://github.com/mandy321/ig-clean-downloader/releases/latest/download/ig-clean-downloader.user.js)** · **[🍴 Install via Greasy Fork](https://greasyfork.org/en/scripts/607739-ig-clean-downloader-hq-media-thumbnails-avatars-picker)** · **[All Releases](https://github.com/mandy321/ig-clean-downloader/releases)** · **[Report a Bug](https://github.com/mandy321/ig-clean-downloader/issues)**
-
-</div>
 
 ---
 
@@ -43,22 +39,22 @@ Most Instagram downloaders are either **ad-filled websites** that force you to p
 <table>
   <tr>
     <td align="center" width="33%">
-      <img src="assets/post-carousel-pill.jpg" alt="Photo & Carousel Action Pill" width="100%" /><br />
+      <img src="https://raw.githubusercontent.com/mandy321/ig-clean-downloader/main/assets/post-carousel-pill.jpg" alt="Photo & Carousel Action Pill" width="100%" /><br />
       <sub><b>Photo & Carousel Pill</b><br />Download · New Tab · Visual Picker</sub>
     </td>
     <td align="center" width="33%">
-      <img src="assets/video-seekbar-frame-capture.jpg" alt="Video Seekbar & Exact Frame Capture" width="100%" /><br />
+      <img src="https://raw.githubusercontent.com/mandy321/ig-clean-downloader/main/assets/video-seekbar-frame-capture.jpg" alt="Video Seekbar & Exact Frame Capture" width="100%" /><br />
       <sub><b>Video / Reel Seekbar & Frame Capture</b><br />Scrub ±0.04s · Save or Preview PNG</sub>
     </td>
     <td align="center" width="33%">
-      <img src="assets/story-highlight-pill.jpg" alt="Story & Highlight Controls" width="100%" /><br />
+      <img src="https://raw.githubusercontent.com/mandy321/ig-clean-downloader/main/assets/story-highlight-pill.jpg" alt="Story & Highlight Controls" width="100%" /><br />
       <sub><b>Stories & Highlights</b><br />Save · Tagged Profiles (@) · Picker</sub>
     </td>
   </tr>
 </table>
 
 <p align="center">
-  <img src="assets/story-tagged-profiles.png" alt="Story Tagged Profiles Popup" width="360" /><br />
+  <img src="https://raw.githubusercontent.com/mandy321/ig-clean-downloader/main/assets/story-tagged-profiles.png" alt="Story Tagged Profiles Popup" width="360" /><br />
   <sub><b>Tagged Profiles Popup</b> — Clickable list of accounts mentioned/tagged in any Story or Highlight</sub>
 </p>
 
