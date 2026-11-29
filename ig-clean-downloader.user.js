@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IG Clean Downloader (HQ Media, Thumbnails, Avatars & Picker)
 // @namespace    https://github.com/mandy321/ig-clean-downloader
-// @version      1.5.7
+// @version      1.5.8
 // @author       mandy321
 // @license      MIT
 // @description  Download or preview in a new tab the highest-quality Instagram posts, carousels, reels, stories, highlights, video thumbnails, and HD profile pictures, with thumbnail picker modal, story tagged profiles, and native video controls.
@@ -1902,9 +1902,108 @@
         });
     }
 
-    async function handleAction(container, mode /* 'media' | 'thumb' | 'thumb_newtab' | 'all' | 'newtab' | 'tagged' */, triggerBtn = null) {
+    async function captureVideoFrame(container) {
+        const activeScope = getActiveSlideScope(container);
+        const cRect = container.getBoundingClientRect();
+        const pickVideo = (root) => {
+            let best = null;
+            let bestArea = -1;
+            for (const v of root.querySelectorAll('video')) {
+                if (v.readyState < 2 || !v.videoWidth || !v.videoHeight) continue;
+                const r = v.getBoundingClientRect();
+                const ix = Math.max(0, Math.min(r.right, cRect.right) - Math.max(r.left, cRect.left));
+                const iy = Math.max(0, Math.min(r.bottom, cRect.bottom) - Math.max(r.top, cRect.top));
+                const area = ix * iy;
+                if (area > bestArea) {
+                    bestArea = area;
+                    best = v;
+                }
+            }
+            return best;
+        };
+
+        const video = pickVideo(activeScope) || pickVideo(container);
+        if (!video) return alert('No playable video found to capture.');
+
+        const canvasToPngBlob = (vid) => new Promise((resolve, reject) => {
+            try {
+                const canvas = document.createElement('canvas');
+                canvas.width = vid.videoWidth;
+                canvas.height = vid.videoHeight;
+                const ctx = canvas.getContext('2d');
+                ctx.drawImage(vid, 0, 0, canvas.width, canvas.height);
+                canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Empty canvas blob'))), 'image/png');
+            } catch (err) {
+                reject(err);
+            }
+        });
+
+        let blob = null;
+        try {
+            blob = await canvasToPngBlob(video);
+        } catch (err) {
+            const src = video.currentSrc || video.src;
+            if (!src || src.startsWith('blob:') || typeof GM_xmlhttpRequest !== 'function') {
+                return alert(`Could not capture frame: ${err.message || err}`);
+            }
+            // Fallback for direct cross-origin video URLs that taint the canvas
+            blob = await new Promise((resolve, reject) => {
+                GM_xmlhttpRequest({
+                    method: 'GET',
+                    url: src,
+                    responseType: 'blob',
+                    timeout: 60000,
+                    onload: (res) => {
+                        if (res.status >= 400 || !res.response) return reject(new Error(`HTTP ${res.status}`));
+                        const objUrl = URL.createObjectURL(res.response);
+                        const tempVid = document.createElement('video');
+                        tempVid.muted = true;
+                        tempVid.playsInline = true;
+                        tempVid.preload = 'auto';
+                        tempVid.src = objUrl;
+                        const cleanup = () => URL.revokeObjectURL(objUrl);
+                        tempVid.addEventListener('loadeddata', () => {
+                            tempVid.currentTime = Math.min(video.currentTime || 0, tempVid.duration || 0);
+                        }, { once: true });
+                        tempVid.addEventListener('seeked', async () => {
+                            try {
+                                const b = await canvasToPngBlob(tempVid);
+                                cleanup();
+                                resolve(b);
+                            } catch (e) {
+                                cleanup();
+                                reject(e);
+                            }
+                        }, { once: true });
+                        tempVid.addEventListener('error', () => {
+                            cleanup();
+                            reject(new Error('Temp video load failed'));
+                        }, { once: true });
+                    },
+                    onerror: () => reject(new Error('Video fetch failed')),
+                    ontimeout: () => reject(new Error('Video fetch timed out'))
+                });
+            }).catch((e) => {
+                alert(`Could not capture frame: ${e.message || e}`);
+                return null;
+            });
+        }
+
+        if (!blob) return;
+        const shortcode = getShortcodeFromContainer(container);
+        const media = shortcode ? mediaByCode.get(shortcode) : null;
+        const username = getUsernameFromContainer(container, media)
+            || location.pathname.match(/\/stories\/([^/]+)/)?.[1]
+            || 'instagram';
+        const timeTag = `t${(Math.round((video.currentTime || 0) * 10) / 10).toFixed(1)}s`;
+        const filename = `${[username, shortcode || Date.now(), timeTag, 'frame'].filter(Boolean).join('_')}.png`;
+        triggerBlobDownload(blob, filename);
+    }
+
+    async function handleAction(container, mode /* 'media' | 'thumb' | 'thumb_newtab' | 'frame' | 'all' | 'newtab' | 'tagged' */, triggerBtn = null) {
         triggerBtn?.classList.add('is-loading');
         try {
+            if (mode === 'frame') return await captureVideoFrame(container);
             scanEmbeddedScripts();
 
             if (location.pathname.startsWith('/stories/')) {
@@ -2142,6 +2241,7 @@
     const SVG_TAB = '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>';
     const SVG_TH = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg>';
     const SVG_EYE = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>';
+    const SVG_FRAME = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3Z"/><circle cx="12" cy="13" r="3"/></svg>';
     const SVG_ALL = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 13v8l-4-4"/><path d="m12 21 4-4"/><path d="M4.4 15.3A7 7 0 1 1 15.7 8h1.8a4.5 4.5 0 0 1 2.4 8.3"/></svg>';
     const SVG_AT = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/></svg>';
 
@@ -2196,8 +2296,11 @@
             if (!bar.querySelector('.ig-clean-eye-btn')) {
                 bar.appendChild(makeBtn(SVG_EYE, 'Preview Thumbnail in New Tab', 'ig-clean-eye-btn', (b) => handleAction(container, 'thumb_newtab', b)));
             }
+            if (!bar.querySelector('.ig-clean-frame-btn')) {
+                bar.appendChild(makeBtn(SVG_FRAME, 'Capture Current Video Frame (PNG)', 'ig-clean-frame-btn', (b) => handleAction(container, 'frame', b)));
+            }
         } else {
-            bar.querySelectorAll('.ig-clean-th-btn, .ig-clean-eye-btn').forEach(b => b.remove());
+            bar.querySelectorAll('.ig-clean-th-btn, .ig-clean-eye-btn, .ig-clean-frame-btn').forEach(b => b.remove());
         }
 
         if (!isStory) {

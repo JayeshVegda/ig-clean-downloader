@@ -13,6 +13,7 @@ A fast, lightweight Tampermonkey userscript for Instagram that downloads or prev
   - Open **HD Profile Pictures** in a new tab (`↗`).
 - **One-Click Download + Thumbnail Picker Modal:**
   - Instant 1-click download (`↓`) for the currently visible photo/video, and dedicated **Download Thumbnail (`🖼`)** for video posts, Reels, and video Stories.
+  - **Exact Video Frame Capture (`📷`):** Dedicated button on video posts, Reels, carousels, and Stories to grab the exact current playback frame at full native resolution as a lossless `.png` (`username_shortcode_t12.3s_frame.png`).
   - **Visual Media & Thumbnail Picker (`☁️`):** Opens a clean dark modal showing all slides, photos, videos, and video thumbnails for any Post, Carousel, Reel, or Story/Highlight—with checkboxes, **Select All**, **Download Selected**, **Download All**, **Save All Videos**, **Save All Thumbnails**, and per-card video thumbnail buttons (`🖼` / `👁`).
 - **Fast, Reliable Native Downloads:** Downloads photos, videos, thumbnails, stories, and avatars directly via `GM_download` (with `GM_xmlhttpRequest` → blob fallback) for reliable saving in Chrome, Brave, Edge, and Firefox—including Chromium MV3 and mobile-emulated tabs.
 - **Smart Filenames:** Saves files cleanly with the original publish date as `username_YYYY-MM-DD_shortcode.mp4` (or `.jpg` / `_thumb.jpg`).
@@ -40,6 +41,7 @@ A fast, lightweight Tampermonkey userscript for Instagram that downloads or prev
 | **☁️** | Open visual Media & Thumbnail Picker Modal | All Posts, Carousels, Reels, Stories, Highlights |
 | **🖼** | Download highest-resolution video thumbnail | Video Posts, Reels, Video Stories |
 | **👁** | Preview highest-resolution video thumbnail in a new tab | Video Posts, Reels, Video Stories |
+| **📷** | Capture exact current video frame at full resolution (`.png`) | Video Posts, Reels, Video Stories |
 | **@** | View tagged/mentioned profiles in current story | Stories, Highlights |
 
 ---
