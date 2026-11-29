@@ -34,6 +34,32 @@ Most Instagram downloaders are either **ad-filled websites** that force you to p
 
 ---
 
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="assets/post-carousel-pill.jpg" alt="Photo & Carousel Action Pill" width="100%" /><br />
+      <sub><b>Photo & Carousel Pill</b><br />Download · New Tab · Visual Picker</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="assets/video-seekbar-frame-capture.jpg" alt="Video Seekbar & Exact Frame Capture" width="100%" /><br />
+      <sub><b>Video / Reel Seekbar & Frame Capture</b><br />Scrub ±0.04s · Save or Preview PNG</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="assets/story-highlight-pill.jpg" alt="Story & Highlight Controls" width="100%" /><br />
+      <sub><b>Stories & Highlights</b><br />Save · Tagged Profiles (@) · Picker</sub>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="assets/story-tagged-profiles.png" alt="Story Tagged Profiles Popup" width="360" /><br />
+  <sub><b>Tagged Profiles Popup</b> — Clickable list of accounts mentioned/tagged in any Story or Highlight</sub>
+</p>
+
+---
+
 ## Key Features
 
 - **1-Click Save & New-Tab Preview:**
