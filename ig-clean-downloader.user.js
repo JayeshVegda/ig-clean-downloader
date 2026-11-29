@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IG Clean Downloader (HQ Media, Thumbnails, Avatars & Picker)
 // @namespace    https://github.com/mandy321/ig-clean-downloader
-// @version      1.5.9
+// @version      1.6.0
 // @author       mandy321
 // @license      MIT
 // @description  Download or preview in a new tab the highest-quality Instagram posts, carousels, reels, stories, highlights, video thumbnails, and HD profile pictures, with thumbnail picker modal, story tagged profiles, and native video controls.
@@ -2266,6 +2266,146 @@
         return btn;
     }
 
+    function formatSeekTime(sec) {
+        if (!Number.isFinite(sec) || sec < 0) return '0:00';
+        const s = Math.floor(sec);
+        const m = Math.floor(s / 60);
+        const r = s % 60;
+        return `${m}:${r < 10 ? '0' : ''}${r}`;
+    }
+
+    function findActiveVideo(container) {
+        const activeScope = getActiveSlideScope(container);
+        const cRect = container.getBoundingClientRect();
+        const pick = (root) => {
+            let best = null;
+            let bestArea = 0;
+            for (const v of root.querySelectorAll('video')) {
+                const r = v.getBoundingClientRect();
+                if (r.width < 120 || r.height < 120) continue;
+                const ix = Math.max(0, Math.min(r.right, cRect.right) - Math.max(r.left, cRect.left));
+                const iy = Math.max(0, Math.min(r.bottom, cRect.bottom) - Math.max(r.top, cRect.top));
+                const area = ix * iy;
+                if (area > bestArea) {
+                    bestArea = area;
+                    best = v;
+                }
+            }
+            return best;
+        };
+        return pick(activeScope) || pick(container);
+    }
+
+    function syncVideoSeekbar(container, isStory = false) {
+        if (!container) return;
+        const video = findActiveVideo(container);
+        let seekbar = container.querySelector(':scope > .ig-clean-seekbar');
+
+        if (!video) {
+            seekbar?.remove();
+            return;
+        }
+
+        if (!seekbar) {
+            seekbar = document.createElement('div');
+            seekbar.className = 'ig-clean-seekbar';
+            seekbar.innerHTML = `
+                <button type="button" class="ig-clean-sb-btn ig-clean-sb-play" title="Play / Pause"></button>
+                <button type="button" class="ig-clean-sb-btn ig-clean-sb-step" data-step="-0.04" title="Previous Frame (-0.04s)">‹</button>
+                <input type="range" class="ig-clean-sb-range" min="0" max="1000" step="1" value="0" aria-label="Seek video">
+                <button type="button" class="ig-clean-sb-btn ig-clean-sb-step" data-step="0.04" title="Next Frame (+0.04s)">›</button>
+                <span class="ig-clean-sb-time">0:00 / 0:00</span>
+            `;
+            // Prevent Instagram's video tap overlay from hijacking seekbar clicks/drags
+            ['click', 'mousedown', 'pointerdown', 'touchstart'].forEach(evt => {
+                seekbar.addEventListener(evt, (e) => e.stopPropagation());
+            });
+            container.appendChild(seekbar);
+
+            const playBtn = seekbar.querySelector('.ig-clean-sb-play');
+            const range = seekbar.querySelector('.ig-clean-sb-range');
+
+            playBtn.addEventListener('click', (e) => {
+                e.preventDefault();
+                const vid = seekbar._igVideo;
+                if (!vid) return;
+                if (vid.paused) vid.play().catch(() => {});
+                else vid.pause();
+            });
+
+            seekbar.querySelectorAll('.ig-clean-sb-step').forEach(btn => {
+                btn.addEventListener('click', (e) => {
+                    e.preventDefault();
+                    const vid = seekbar._igVideo;
+                    if (!vid || !Number.isFinite(vid.duration)) return;
+                    if (!vid.paused) vid.pause();
+                    const delta = parseFloat(btn.dataset.step) || 0;
+                    vid.currentTime = Math.min(vid.duration, Math.max(0, vid.currentTime + delta));
+                });
+            });
+
+            range.addEventListener('pointerdown', () => { seekbar._igDragging = true; });
+            window.addEventListener('pointerup', () => { seekbar._igDragging = false; });
+            range.addEventListener('input', () => {
+                const vid = seekbar._igVideo;
+                if (!vid || !Number.isFinite(vid.duration) || vid.duration <= 0) return;
+                vid.currentTime = (parseFloat(range.value) / 1000) * vid.duration;
+                const timeEl = seekbar.querySelector('.ig-clean-sb-time');
+                if (timeEl) timeEl.textContent = `${formatSeekTime(vid.currentTime)} / ${formatSeekTime(vid.duration)}`;
+            });
+        }
+
+        if (seekbar._igVideo !== video) {
+            seekbar._igVideo = video;
+            if (!video.dataset.igSeekBound) {
+                video.dataset.igSeekBound = '1';
+                const updateFromVideo = () => {
+                    const sb = container.querySelector(':scope > .ig-clean-seekbar');
+                    if (!sb || sb._igVideo !== video) return;
+                    const playBtn = sb.querySelector('.ig-clean-sb-play');
+                    const range = sb.querySelector('.ig-clean-sb-range');
+                    const timeEl = sb.querySelector('.ig-clean-sb-time');
+                    if (playBtn) {
+                        playBtn.textContent = video.paused ? '▶' : '❚❚';
+                    }
+                    const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+                    const cur = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+                    if (range && !sb._igDragging) {
+                        range.value = dur > 0 ? String(Math.round((cur / dur) * 1000)) : '0';
+                    }
+                    if (timeEl) {
+                        timeEl.textContent = `${formatSeekTime(cur)} / ${formatSeekTime(dur)}`;
+                    }
+                };
+                video.addEventListener('timeupdate', updateFromVideo);
+                video.addEventListener('play', updateFromVideo);
+                video.addEventListener('pause', updateFromVideo);
+                video.addEventListener('loadedmetadata', updateFromVideo);
+                video.addEventListener('seeked', updateFromVideo);
+            }
+        }
+
+        // Sync initial UI state
+        const playBtn = seekbar.querySelector('.ig-clean-sb-play');
+        const range = seekbar.querySelector('.ig-clean-sb-range');
+        const timeEl = seekbar.querySelector('.ig-clean-sb-time');
+        if (playBtn) playBtn.textContent = video.paused ? '▶' : '❚❚';
+        const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+        const cur = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+        if (range && !seekbar._igDragging) range.value = dur > 0 ? String(Math.round((cur / dur) * 1000)) : '0';
+        if (timeEl) timeEl.textContent = `${formatSeekTime(cur)} / ${formatSeekTime(dur)}`;
+
+        // Position seekbar cleanly over the video's media pane (handles split-pane modals & Reels)
+        const cRect = container.getBoundingClientRect();
+        const vRect = video.getBoundingClientRect();
+        const leftOffset = Math.max(12, Math.round(vRect.left - cRect.left + 12));
+        const rightOffset = Math.max(12, Math.round(cRect.right - vRect.right + 12));
+        const bottomOffset = isStory ? 68 : Math.max(12, Math.round(cRect.bottom - vRect.bottom + 12));
+        seekbar.style.left = `${leftOffset}px`;
+        seekbar.style.right = `${rightOffset}px`;
+        seekbar.style.bottom = `${bottomOffset}px`;
+    }
+
     function injectButtons(container, isStory = false) {
         if (!container) return;
         container.querySelectorAll('video').forEach(v => enhanceVideo(v, container));
@@ -2346,6 +2486,8 @@
                 bar.style.right = '';
             }
         }
+
+        syncVideoSeekbar(container, isStory);
     }
 
     function injectProfileAvatarButton() {
@@ -2504,6 +2646,64 @@
                 opacity: 0.55;
                 pointer-events: none;
                 animation: igCleanPulse 0.8s ease-in-out infinite;
+            }
+            .ig-clean-seekbar {
+                position: absolute;
+                bottom: 12px;
+                left: 12px;
+                right: 12px;
+                z-index: 9999;
+                display: flex;
+                align-items: center;
+                gap: 6px;
+                padding: 5px 10px;
+                background: rgba(18, 18, 22, 0.58);
+                backdrop-filter: blur(8px);
+                -webkit-backdrop-filter: blur(8px);
+                border: 1px solid rgba(255, 255, 255, 0.14);
+                border-radius: 999px;
+                box-shadow: 0 2px 10px rgba(0, 0, 0, 0.3);
+                pointer-events: auto;
+                opacity: 0.72;
+                transition: opacity 0.15s ease;
+            }
+            .ig-clean-seekbar:hover,
+            .ig-clean-seekbar:focus-within {
+                opacity: 1;
+            }
+            .ig-clean-sb-btn {
+                border: none;
+                background: transparent;
+                color: #fff;
+                font-size: 12px;
+                font-weight: 700;
+                line-height: 1;
+                padding: 3px 5px;
+                cursor: pointer;
+                opacity: 0.88;
+            }
+            .ig-clean-sb-btn:hover {
+                opacity: 1;
+                transform: scale(1.1);
+            }
+            .ig-clean-sb-step {
+                font-size: 16px;
+                padding: 0 4px;
+            }
+            .ig-clean-sb-range {
+                flex: 1;
+                min-width: 60px;
+                height: 4px;
+                accent-color: #fff;
+                cursor: pointer;
+                margin: 0;
+            }
+            .ig-clean-sb-time {
+                color: rgba(255, 255, 255, 0.88);
+                font-size: 11px;
+                font-variant-numeric: tabular-nums;
+                white-space: nowrap;
+                user-select: none;
             }
             @keyframes igCleanPulse {
                 0%, 100% { transform: scale(1); opacity: 0.5; }

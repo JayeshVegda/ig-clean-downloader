@@ -19,6 +19,7 @@ A fast, lightweight Tampermonkey userscript for Instagram that downloads or prev
 - **Smart Filenames:** Saves files cleanly with the original publish date as `username_YYYY-MM-DD_shortcode.mp4` (or `.jpg` / `_thumb.jpg`).
 - **Story Tagged-Profiles Popup (`@`):** Lists accounts mentioned or tagged in the current Story/Highlight with clickable profile links.
 - **Auto-Skip "View Story" Gate:** Automatically clicks Instagram's *"View story"* confirmation prompt when opening story links.
+- **Floating Video & Reel Playback Seekbar:** Sleek frosted-glass scrubber bar at the bottom of video Posts, Reels, and Stories with **Play/Pause (`▶`/`❚❚`)**, **Frame-Step (`‹`/`›` ±0.04s)**, smooth timeline scrubbing, and time readout—making it effortless to freeze the exact moment for **Exact Video Frame Capture**.
 - **Native Video Controls & Volume Memory:** Right-click any video (Post, Reel, or Story) to toggle the native HTML5 seek bar; right-click again to restore Instagram's overlay. Volume preferences are saved across videos.
 - **Zero-Hang Extraction Pipeline:** Passively indexes Instagram's SSR JSON, streaming NDJSON, GraphQL responses, and React Fiber state first, falling back to authenticated Polaris Web GraphQL (`PolarisPostRootQuery`, Stories, Highlights, Profiles) and `/api/v1/` REST + permalink HTML only when needed.
 
