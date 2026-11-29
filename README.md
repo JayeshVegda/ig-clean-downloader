@@ -5,8 +5,11 @@
 **Download & preview Instagram's highest-quality Photos, Reels, Carousels, Stories, Highlights, Thumbnails & Exact Video Frames — with zero ads, zero tracking, and zero bloat.**
 
 [![Latest Release](https://img.shields.io/github/v/release/mandy321/ig-clean-downloader?style=for-the-badge&color=ff4d6d)](https://github.com/mandy321/ig-clean-downloader/releases/latest)
-[![License](https://img.shields.io/github/license/mandy321/ig-clean-downloader?style=for-the-badge&color=6c757d)](https://github.com/mandy321/ig-clean-downloader/blob/main/LICENSE)
+[![Downloads](https://img.shields.io/github/downloads/mandy321/ig-clean-downloader/total?style=for-the-badge&color=10b981)](https://github.com/mandy321/ig-clean-downloader/releases)
 [![Stars](https://img.shields.io/github/stars/mandy321/ig-clean-downloader?style=for-the-badge&color=f59e0b)](https://github.com/mandy321/ig-clean-downloader/stargazers)
+[![Views](https://komarev.com/ghpvc/?username=mandy321-ig-clean-downloader&style=for-the-badge&color=0ea5e9&label=VIEWS)](https://github.com/mandy321/ig-clean-downloader)
+[![Last Commit](https://img.shields.io/github/last-commit/mandy321/ig-clean-downloader?style=for-the-badge&color=8b5cf6)](https://github.com/mandy321/ig-clean-downloader/commits/main)
+[![License](https://img.shields.io/github/license/mandy321/ig-clean-downloader?style=for-the-badge&color=6c757d)](https://github.com/mandy321/ig-clean-downloader/blob/main/LICENSE)
 
 **[⚡ 1-Click Install (Latest Release)](https://github.com/mandy321/ig-clean-downloader/releases/latest/download/ig-clean-downloader.user.js)** · **[All Releases](https://github.com/mandy321/ig-clean-downloader/releases)** · **[Report a Bug](https://github.com/mandy321/ig-clean-downloader/issues)**
 
