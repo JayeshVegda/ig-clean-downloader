@@ -1,35 +1,65 @@
+<div align="center">
+
 # IG Clean Downloader
 
-A fast, lightweight Tampermonkey userscript for Instagram that downloads or previews **highest-quality** photos, videos, carousels, Reels, Stories, Highlights, video thumbnails, and HD profile pictures—without heavy bloat or hanging API modals.
+**Download & preview Instagram's highest-quality Photos, Reels, Carousels, Stories, Highlights, Thumbnails & Exact Video Frames — with zero ads, zero tracking, and zero bloat.**
+
+[![Latest Release](https://img.shields.io/github/v/release/mandy321/ig-clean-downloader?style=for-the-badge&color=ff4d6d)](https://github.com/mandy321/ig-clean-downloader/releases/latest)
+[![License](https://img.shields.io/github/license/mandy321/ig-clean-downloader?style=for-the-badge&color=6c757d)](https://github.com/mandy321/ig-clean-downloader/blob/main/LICENSE)
+[![Stars](https://img.shields.io/github/stars/mandy321/ig-clean-downloader?style=for-the-badge&color=f59e0b)](https://github.com/mandy321/ig-clean-downloader/stargazers)
+
+**[⚡ 1-Click Install (Latest Release)](https://github.com/mandy321/ig-clean-downloader/releases/latest/download/ig-clean-downloader.user.js)** · **[All Releases](https://github.com/mandy321/ig-clean-downloader/releases)** · **[Report a Bug](https://github.com/mandy321/ig-clean-downloader/issues)**
+
+</div>
+
+---
+
+## Why IG Clean Downloader?
+
+Most Instagram downloaders are either **ad-filled websites** that force you to paste links, or **bloated browser extensions** that break, inject trackers, or serve compressed copies.
+
+**IG Clean Downloader** runs **100% locally inside your browser** as a lightweight userscript:
+
+- **Untransformed Originals:** Automatically picks the highest `width × height` source (avoiding `stp`-resized thumbnails, with highest-bandwidth DASH fallback).
+- **Zero External Servers:** Nothing leaves your browser. No logins, no cookies sent anywhere, no ads.
+- **Frosted-Glass UI:** Blends into Instagram's dark & light layouts without cluttering your feed.
+- **Exact Frame Capture + Built-In Seekbar:** Scrub any Reel, Video Post, or Story frame-by-frame (`±0.04s`) and save or preview the exact moment as a lossless `.png`.
+- **Visual Carousel & Story Picker:** Preview every slide and video thumbnail in a clean grid before downloading one, several, or all.
+
+<!--
+📸 TIP: Add 2–3 screenshots or a short GIF here (e.g., in an `assets/` folder) to boost stars & installs:
+![Action Pill & Seekbar Demo](assets/demo-seekbar.png)
+![Visual Picker Modal](assets/demo-picker.png)
+-->
 
 ---
 
 ## Key Features
 
-- **Highest-Resolution Media Always:** Automatically picks the largest `width × height` (prefers untransformed originals over `stp`-resized variants, with highest-bandwidth DASH fallback) for every photo, video, Reel, Story, Highlight, and HD profile picture.
-- **Separate New-Tab Previews:**
-  - Open **Photos / Videos / Reels / Stories** directly in a new tab (`↗`).
-  - Open **Video Thumbnails** in a new tab (`👁`) with a dedicated preview button.
-  - Open **HD Profile Pictures** in a new tab (`↗`).
-- **One-Click Download + Thumbnail Picker Modal:**
-  - Instant 1-click download (`↓`) for the currently visible photo/video, and dedicated **Download Thumbnail (`🖼`)** for video posts, Reels, and video Stories.
-  - **Exact Video Frame Capture (`📷` / `🔍`):** Dedicated buttons on video posts, Reels, carousels, and Stories to download or preview in a new tab the exact current playback frame at full native resolution as a lossless `.png` (`username_shortcode_t12.3s_frame.png`).
-  - **Visual Media & Thumbnail Picker (`☁️`):** Opens a clean dark modal showing all slides, photos, videos, and video thumbnails for any Post, Carousel, Reel, or Story/Highlight—with checkboxes, **Select All**, **Download Selected**, **Download All**, **Save All Videos**, **Save All Thumbnails**, and per-card video thumbnail buttons (`🖼` / `👁`).
-- **Fast, Reliable Native Downloads:** Downloads photos, videos, thumbnails, stories, and avatars directly via `GM_download` (with `GM_xmlhttpRequest` → blob fallback) for reliable saving in Chrome, Brave, Edge, and Firefox—including Chromium MV3 and mobile-emulated tabs.
-- **Smart Filenames:** Saves files cleanly with the original publish date as `username_YYYY-MM-DD_shortcode.mp4` (or `.jpg` / `_thumb.jpg`).
-- **Story Tagged-Profiles Popup (`@`):** Lists accounts mentioned or tagged in the current Story/Highlight with clickable profile links.
-- **Auto-Skip "View Story" Gate:** Automatically clicks Instagram's *"View story"* confirmation prompt when opening story links.
-- **Floating Video & Reel Playback Seekbar:** Sleek frosted-glass scrubber bar at the bottom of video Posts, Reels, and Stories with **Play/Pause (`▶`/`❚❚`)**, **Frame-Step (`‹`/`›` ±0.04s)**, smooth timeline scrubbing, and time readout—making it effortless to freeze the exact moment for **Exact Video Frame Capture**.
-- **Native Video Controls & Volume Memory:** Right-click any video (Post, Reel, or Story) to toggle the native HTML5 seek bar; right-click again to restore Instagram's overlay. Volume preferences are saved across videos.
-- **Zero-Hang Extraction Pipeline:** Passively indexes Instagram's SSR JSON, streaming NDJSON, GraphQL responses, and React Fiber state first, falling back to authenticated Polaris Web GraphQL (`PolarisPostRootQuery`, Stories, Highlights, Profiles) and `/api/v1/` REST + permalink HTML only when needed.
+- **1-Click Save & New-Tab Preview:**
+  - Save (`↓`) or open in a new tab (`↗`) for **Posts, Carousels, Reels, Stories, Highlights, and HD Profile Pictures**.
+- **Video & Reel Playback Seekbar:**
+  - Floating frosted-glass scrubber on video Posts, Reels, and Stories with **Play/Pause** (`▶` / `❚❚`), **Frame-Step** (`‹` / `›` ±`0.04s`), smooth timeline scrubbing, and live time readout.
+  - Also supports right-click to toggle native HTML5 video controls, with automatic volume memory across videos.
+- **Exact Video Frame Capture (`📷` / `🔍`):**
+  - Freeze any video or Reel on the exact moment you want and **save** (`📷`) or **preview in a new tab** (`🔍`) at full native video resolution as a lossless `.png`.
+- **Dedicated Video Thumbnail Tools (`🖼` / `👁`):**
+  - Download or preview the highest-resolution cover thumbnail for any Video Post, Reel, or Video Story.
+- **Visual Media & Thumbnail Picker (`☁️`):**
+  - Clean modal showing all slides, videos, and thumbnails with checkboxes, **Select All**, **Download Selected**, **Download All**, **Save All Videos**, and **Save All Thumbnails**.
+- **Story Power Tools:**
+  - **Tagged Profiles (`@`):** Lists accounts tagged or mentioned in the current Story/Highlight with clickable profile links.
+  - **Auto-Skip "View Story" Gate:** Automatically clicks Instagram's *"View story"* prompt when opening story links.
+- **Clean Smart Filenames:**
+  - Automatically formats downloads as `username_YYYY-MM-DD_shortcode.mp4` (or `.jpg` / `_thumb.jpg` / `_frame.png`).
 
 ---
 
-## Installation
+## Installation (30 Seconds)
 
-1. Install **[Tampermonkey](https://www.tampermonkey.net/)** (Chrome, Edge, Brave, or Firefox).
-2. Click to install the latest release directly: **[Install ig-clean-downloader.user.js](https://github.com/mandy321/ig-clean-downloader/releases/latest/download/ig-clean-downloader.user.js)** (or pick a version from [Releases](https://github.com/mandy321/ig-clean-downloader/releases)).
-3. Refresh `instagram.com`.
+1. Install **[Tampermonkey](https://www.tampermonkey.net/)** or **[Violentmonkey](https://violentmonkey.github.io/)** (Chrome, Brave, Edge, or Firefox).
+2. Click **[Install ig-clean-downloader.user.js](https://github.com/mandy321/ig-clean-downloader/releases/latest/download/ig-clean-downloader.user.js)** and confirm **Install**.
+3. Refresh `instagram.com` — you're ready to go.
 
 ---
 
@@ -37,17 +67,30 @@ A fast, lightweight Tampermonkey userscript for Instagram that downloads or prev
 
 | Icon | Action | Where it Appears |
 | :--- | :--- | :--- |
-| **↓** | Download highest-quality photo/video/avatar | Posts, Reels, Stories, Highlights, Profiles |
-| **↗** | Open highest-quality media/avatar in a new tab | Posts, Reels, Stories, Highlights, Profiles |
-| **☁️** | Open visual Media & Thumbnail Picker Modal | All Posts, Carousels, Reels, Stories, Highlights |
+| **↓** | Download highest-quality photo, video, or avatar | Posts, Reels, Stories, Highlights, Profiles |
+| **↗** | Open highest-quality media or avatar in a new tab | Posts, Reels, Stories, Highlights, Profiles |
+| **☁️** | Open Visual Media & Thumbnail Picker Modal | Posts, Carousels, Reels, Stories, Highlights |
 | **🖼** | Download highest-resolution video thumbnail | Video Posts, Reels, Video Stories |
 | **👁** | Preview highest-resolution video thumbnail in a new tab | Video Posts, Reels, Video Stories |
-| **📷** | Capture exact current video frame at full resolution (`.png`) | Video Posts, Reels, Video Stories |
+| **📷** | Capture exact current video frame as lossless `.png` | Video Posts, Reels, Video Stories |
 | **🔍** | Preview exact current video frame in a new tab | Video Posts, Reels, Video Stories |
 | **@** | View tagged/mentioned profiles in current story | Stories, Highlights |
 
 ---
 
-## License
+<details>
+<summary><strong>Under the Hood (How It Works)</strong></summary>
+
+- **Zero-Hang Extraction Pipeline:** Passively indexes Instagram's SSR JSON, streaming NDJSON, GraphQL responses, and React Fiber state first—falling back to authenticated Polaris Web GraphQL (`PolarisPostRootQuery`, Stories, Highlights, Profiles) and `/api/v1/` REST + permalink HTML only when needed.
+- **Reliable Native Saves:** Uses `GM_download` with automatic `GM_xmlhttpRequest` → `Blob` fallback for Chrome, Brave, Edge, Firefox, and Chromium MV3.
+- **Zero-Taint Frame Capture:** Captures MSE `blob:` video frames directly via an offscreen `<canvas>`, with an automatic `GM_xmlhttpRequest` blob fallback if a cross-origin video source taints the canvas.
+
+</details>
+
+---
+
+## Support & License
+
+If this script saves you time, consider giving it a **⭐ Star** on GitHub!
 
 MIT License — see [LICENSE](https://github.com/mandy321/ig-clean-downloader/blob/main/LICENSE).
