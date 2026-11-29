@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IG Clean Downloader (HQ Media, Thumbnails, Avatars & Picker)
 // @namespace    https://github.com/mandy321/ig-clean-downloader
-// @version      1.6.0
+// @version      1.6.1
 // @author       mandy321
 // @license      MIT
 // @description  Download or preview in a new tab the highest-quality Instagram posts, carousels, reels, stories, highlights, video thumbnails, and HD profile pictures, with thumbnail picker modal, story tagged profiles, and native video controls.
@@ -2412,6 +2412,7 @@
 
         let bar = container.querySelector(':scope > .ig-clean-bar');
         if (!bar) {
+            if (container.querySelector('.ig-clean-bar') || container.parentElement?.closest('[data-ig-clean-attached]')) return;
             const rect = container.getBoundingClientRect();
             if (rect.width < 180 || rect.height < 180) return;
 
@@ -2586,12 +2587,39 @@
         }
 
         if (location.pathname.startsWith('/stories/')) {
+            const vw = window.innerWidth || 1280;
+            const vh = window.innerHeight || 800;
+            let activeEl = null;
+            let bestScore = -1;
             document.querySelectorAll('section video, section img').forEach(el => {
                 const r = el.getBoundingClientRect();
                 if (r.width < 220 || r.height < 300) return;
-                const box = el.closest('div[style][class]') || el.parentElement;
-                if (box) injectButtons(box, true);
+                const ix = Math.max(0, Math.min(r.right, vw) - Math.max(r.left, 0));
+                const iy = Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0));
+                const area = ix * iy;
+                if (area <= 0) return;
+                // Prefer <video> over poster <img> and prefer the centered active story
+                const centerDist = Math.abs(((r.left + r.right) / 2) - (vw / 2));
+                const score = area + (el.tagName === 'VIDEO' ? 50000 : 0) - centerDist * 100;
+                if (score > bestScore) {
+                    bestScore = score;
+                    activeEl = el;
+                }
             });
+            if (activeEl) {
+                const er = activeEl.getBoundingClientRect();
+                let box = activeEl.parentElement;
+                while (box && box !== document.body) {
+                    const br = box.getBoundingClientRect();
+                    if (br.width > er.width + 60 || br.width > vw * 0.8) break;
+                    if (box.matches('div[style][class]') && br.width >= 220 && br.height >= 300) break;
+                    box = box.parentElement;
+                }
+                if (!box || box === document.body || box.getBoundingClientRect().width > vw * 0.8) {
+                    box = activeEl.parentElement;
+                }
+                if (box) injectButtons(box, true);
+            }
         }
     }
 
