@@ -1098,6 +1098,22 @@
         return null;
     }
 
+    function getCarouselViewport(container, ul) {
+        let vpEl = ul.parentElement || container;
+        let walk = ul.parentElement;
+        while (walk && walk !== container) {
+            try {
+                const ox = getComputedStyle(walk).overflowX;
+                if (ox === 'hidden' || ox === 'scroll' || ox === 'auto') {
+                    vpEl = walk;
+                    break;
+                }
+            } catch (_) {}
+            walk = walk.parentElement;
+        }
+        return vpEl;
+    }
+
     function getVisibleSlideIndex(container) {
         const imgIdx = new URLSearchParams(location.search).get('img_index');
         if (imgIdx && /^\d+$/.test(imgIdx)) return Math.max(0, parseInt(imgIdx, 10) - 1);
@@ -1117,18 +1133,7 @@
             }
         }
 
-        let vpEl = ul.parentElement || container;
-        let walk = ul.parentElement;
-        while (walk && walk !== container) {
-            try {
-                const ox = getComputedStyle(walk).overflowX;
-                if (ox === 'hidden' || ox === 'scroll' || ox === 'auto') {
-                    vpEl = walk;
-                    break;
-                }
-            } catch (_) {}
-            walk = walk.parentElement;
-        }
+        const vpEl = getCarouselViewport(container, ul);
         const vpRect = vpEl.getBoundingClientRect();
         const vpCenter = (vpRect.left + vpRect.right) / 2;
 
@@ -2197,15 +2202,30 @@
 
         if (!isStory) {
             const cRect = container.getBoundingClientRect();
-            const mediaEl = getPostImages(container).find(img => {
-                const r = img.getBoundingClientRect();
-                return r.width >= 180 && r.height >= 180;
-            }) || [...container.querySelectorAll('video')].find(v => {
-                const r = v.getBoundingClientRect();
-                return r.width >= 180 && r.height >= 180;
-            });
-            const mRect = mediaEl?.getBoundingClientRect();
-            if (container.closest?.('[role="dialog"]') && mRect && mRect.width >= 180 && (cRect.right - mRect.right) > 120) {
+            let mRect = null;
+            if (container.closest?.('[role="dialog"]')) {
+                const { ul } = getCarouselInfo(container);
+                if (ul) {
+                    const r = getCarouselViewport(container, ul).getBoundingClientRect();
+                    if (r.width >= 180 && r.height >= 180) mRect = r;
+                }
+                if (!mRect) {
+                    let bestArea = 0;
+                    const candidates = [...getPostImages(container), ...container.querySelectorAll('video')];
+                    for (const el of candidates) {
+                        const r = el.getBoundingClientRect();
+                        if (r.width < 180 || r.height < 180) continue;
+                        const ix = Math.max(0, Math.min(r.right, cRect.right) - Math.max(r.left, cRect.left));
+                        const iy = Math.max(0, Math.min(r.bottom, cRect.bottom) - Math.max(r.top, cRect.top));
+                        const area = ix * iy;
+                        if (area > bestArea) {
+                            bestArea = area;
+                            mRect = r;
+                        }
+                    }
+                }
+            }
+            if (mRect && (cRect.right - mRect.right) > 120) {
                 bar.style.top = `${Math.max(12, Math.round(mRect.top - cRect.top + 12))}px`;
                 bar.style.right = `${Math.max(12, Math.round(cRect.right - mRect.right + 12))}px`;
             } else {
