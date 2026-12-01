@@ -102,6 +102,40 @@
     let savedVolume = typeof GM_getValue === 'function' ? GM_getValue('ig_clean_volume', 1) : 1;
     const pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 
+    const MAX_DOWNLOAD_HISTORY = 2500;
+    const downloadedSet = (() => {
+        try {
+            const raw = typeof GM_getValue === 'function'
+                ? GM_getValue('ig_clean_downloaded', null)
+                : localStorage.getItem('ig_clean_downloaded');
+            const arr = typeof raw === 'string' ? JSON.parse(raw) : raw;
+            return new Set(Array.isArray(arr) ? arr : []);
+        } catch (_) {
+            return new Set();
+        }
+    })();
+
+    function hasDownloaded(key) {
+        return !!key && downloadedSet.has(key);
+    }
+
+    function markDownloaded(key) {
+        if (!key) return;
+        if (downloadedSet.has(key)) downloadedSet.delete(key);
+        downloadedSet.add(key);
+        while (downloadedSet.size > MAX_DOWNLOAD_HISTORY) {
+            downloadedSet.delete(downloadedSet.values().next().value);
+        }
+        try {
+            const arr = [...downloadedSet];
+            if (typeof GM_setValue === 'function') {
+                GM_setValue('ig_clean_downloaded', arr);
+            } else {
+                localStorage.setItem('ig_clean_downloaded', JSON.stringify(arr));
+            }
+        } catch (_) {}
+    }
+
     let toastTimer = null;
     function showToast(message, type = 'info', duration = 2600) {
         if (!message || !document.body) return;
@@ -1461,11 +1495,17 @@
             .slice(0, 180);
     }
 
-    function triggerBlobDownload(blob, filename) {
+    function triggerBlobDownload(blob, filename, skipDedup = false) {
+        const safeName = sanitizeFilename(filename);
+        if (!skipDedup && hasDownloaded(safeName)) {
+            showToast(`Already downloaded: ${safeName}`);
+            return;
+        }
+        if (!skipDedup) markDownloaded(safeName);
         const blobUrl = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = blobUrl;
-        a.download = sanitizeFilename(filename);
+        a.download = safeName;
         a.rel = 'noopener';
         a.style.display = 'none';
         document.body.appendChild(a);
@@ -1487,6 +1527,11 @@
     function downloadFile(url, filename) {
         if (!url) return showToast('Could not find media URL.', 'error');
         const safeName = sanitizeFilename(filename);
+        if (hasDownloaded(safeName)) {
+            showToast(`Already downloaded: ${safeName}`);
+            return;
+        }
+        markDownloaded(safeName);
         const isImg = /\.(jpe?g|png|webp)$/i.test(safeName);
 
         const fetchBufferAndSave = () => {
@@ -1508,7 +1553,7 @@
                         if (!buf || !buf.byteLength) return openUrlInNewTab(url);
                         const mime = isImg ? 'image/jpeg' : 'video/mp4';
                         console.log('[IG Clean] Saving fallback via blob <a download>:', safeName);
-                        triggerBlobDownload(new Blob([buf], { type: mime }), safeName);
+                        triggerBlobDownload(new Blob([buf], { type: mime }), safeName, true);
                     } catch (err) {
                         console.warn('[IG Clean] Buffer save error:', err);
                         openUrlInNewTab(url);
@@ -2075,13 +2120,19 @@
             setTimeout(() => URL.revokeObjectURL(blobUrl), 120000);
             return;
         }
+        const isStory = location.pathname.startsWith('/stories/');
         const shortcode = getShortcodeFromContainer(container);
         const media = shortcode ? mediaByCode.get(shortcode) : null;
+        const storyMatch = location.pathname.match(/\/stories\/([^/]+)(?:\/(\d+))?/);
         const username = getUsernameFromContainer(container, media)
-            || location.pathname.match(/\/stories\/([^/]+)/)?.[1]
+            || (storyMatch?.[1] && storyMatch[1] !== 'highlights' ? storyMatch[1] : null)
             || 'instagram';
+        const dateStr = formatDatePrefix(media, container);
         const timeTag = `t${(Math.round((video.currentTime || 0) * 10) / 10).toFixed(1)}s`;
-        const filename = `${[username, shortcode || Date.now(), timeTag, 'frame'].filter(Boolean).join('_')}.png`;
+        const parts = isStory
+            ? [username, dateStr, 'story', storyMatch?.[2] || Date.now(), timeTag, 'frame']
+            : [username, dateStr, 'post', shortcode || Date.now(), timeTag, 'frame'];
+        const filename = `${parts.filter(Boolean).join('_')}.png`;
         triggerBlobDownload(blob, filename);
     }
 
@@ -2138,7 +2189,7 @@
                 if (Array.isArray(media?.carousel_media) && media.carousel_media.length) {
                     const entries = media.carousel_media.map((slide, idx) => {
                         const dateStr = formatDatePrefix(slide, container) || formatDatePrefix(media, container);
-                        const base = [username, dateStr, shortcode, idx + 1].filter(Boolean).join('_');
+                        const base = [username, dateStr, 'post', shortcode, idx + 1].filter(Boolean).join('_');
                         const vUrl = pickBestVideo(slide);
                         const iUrl = pickBestImage(slide);
                         return {
@@ -2157,7 +2208,7 @@
 
                 if (hasUsableMedia(activeItem)) {
                     const dateStr = formatDatePrefix(activeItem, container) || formatDatePrefix(media, container);
-                    const base = [username, dateStr, shortcode || Date.now()].filter(Boolean).join('_');
+                    const base = [username, dateStr, 'post', shortcode || Date.now()].filter(Boolean).join('_');
                     const vUrl = pickBestVideo(activeItem);
                     const iUrl = pickBestImage(activeItem);
 
@@ -2191,7 +2242,7 @@
 
                 // DOM fallback for Picker Modal
                 const { videoSrc, bestImgUrl, thumbUrl, imgs } = buildDomFallbackUrls(container);
-                const base = [username, formatDatePrefix(null, container), shortcode || Date.now()].filter(Boolean).join('_');
+                const base = [username, formatDatePrefix(null, container), 'post', shortcode || Date.now()].filter(Boolean).join('_');
                 const entries = [];
                 if (videoSrc) {
                     entries.push({
@@ -2223,7 +2274,7 @@
 
             const dateStr = formatDatePrefix(activeItem, container) || formatDatePrefix(media, container);
             const slideTag = Array.isArray(media?.carousel_media) ? `${slideIndex + 1}` : null;
-            const baseName = [username, dateStr, shortcode || Date.now(), slideTag].filter(Boolean).join('_');
+            const baseName = [username, dateStr, 'post', shortcode || Date.now(), slideTag].filter(Boolean).join('_');
 
             const resolvedVideo = pickBestVideo(activeItem);
             const resolvedImage = pickBestImage(activeItem);
