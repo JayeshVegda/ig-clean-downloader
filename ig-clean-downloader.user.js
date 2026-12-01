@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         jayeshvegda
 // @namespace    https://github.com/mandy321/ig-clean-downloader
-// @version      1.7.0
+// @version      1.7.1
 // @author       jayeshvegda
 // @license      MIT
 // @description  Download or preview in a new tab the highest-quality Instagram posts, carousels, reels, stories, highlights, video thumbnails, and HD profile pictures, with thumbnail picker modal, story tagged profiles, and native video controls.
@@ -71,6 +71,12 @@
             name: 'PolarisSearchBoxRefetchableQuery',
             crn: 'comet.igweb.PolarisExploreRoute',
             root: 'xdt_api__v1__fbsearch__topsearch_connection'
+        },
+        UNFOLLOW: {
+            id: '27789106940691111',
+            name: 'usePolarisUnfollowMutation',
+            crn: 'comet.igweb.PolarisProfilePostsTabRoute',
+            root: 'xdt_destroy_friendship'
         }
     };
 
@@ -1984,25 +1990,52 @@
 
             showToast(`Unfollowing @${username}...`);
             const fetcher = typeof origFetch === 'function' ? (...a) => origFetch.apply(pageWin, a) : pageWin.fetch.bind(pageWin);
-            const res = await fetcher(`/api/v1/friendships/destroy/${encodeURIComponent(userId)}/`, {
-                method: 'POST',
-                credentials: 'include',
-                headers: {
-                    ...getIgHeaders(),
-                    'Content-Type': 'application/x-www-form-urlencoded'
-                },
-                body: `user_id=${encodeURIComponent(userId)}&container_module=stories`
+            const headers = {
+                ...getIgHeaders(),
+                'x-requested-with': 'XMLHttpRequest',
+                'Content-Type': 'application/x-www-form-urlencoded'
+            };
+
+            const isUnfollowedResp = (data) => !!(
+                data?.status === 'ok' ||
+                data?.friendship_status?.following === false ||
+                data?.data?.xdt_destroy_friendship?.friendship_status?.following === false
+            );
+
+            // 1. Primary: Instagram Web REST unfollow endpoint
+            for (const url of [
+                `/api/v1/web/friendships/${encodeURIComponent(userId)}/unfollow/`,
+                `/api/v1/friendships/destroy/${encodeURIComponent(userId)}/`
+            ]) {
+                try {
+                    const res = await fetcher(url, {
+                        method: 'POST',
+                        credentials: 'include',
+                        headers,
+                        body: `user_id=${encodeURIComponent(userId)}&container_module=stories`
+                    });
+                    const data = await res.json().catch(() => null);
+                    if (res.ok && isUnfollowedResp(data)) {
+                        showToast(`Unfollowed @${username}`);
+                        return;
+                    }
+                    console.warn('[IG Clean] Unfollow attempt non-ok:', url, res.status, data);
+                } catch (e) {
+                    console.warn('[IG Clean] Unfollow attempt error:', url, e);
+                }
+            }
+
+            // 2. Fallback: Polaris GraphQL unfollow mutation
+            const gql = await postGraphQLQuery(GQL_DOCS.UNFOLLOW, {
+                target_user_id: String(userId),
+                container_module: 'stories'
             });
-            if (!res.ok) {
-                showToast(`Unfollow failed (HTTP ${res.status}) for @${username}.`, 'error');
+            if (isUnfollowedResp(gql)) {
+                showToast(`Unfollowed @${username}`);
                 return;
             }
-            const data = await res.json().catch(() => null);
-            if (data?.status === 'ok' || data?.friendship_status?.following === false) {
-                showToast(`Unfollowed @${username}`);
-            } else {
-                showToast(`Could not unfollow @${username}.`, 'error');
-            }
+            console.warn('[IG Clean] Unfollow GraphQL response:', gql);
+            showToast(`Could not unfollow @${username}.`, 'error');
         } catch (err) {
             showToast(`Unfollow failed: ${err?.message || err}`, 'error');
         } finally {
