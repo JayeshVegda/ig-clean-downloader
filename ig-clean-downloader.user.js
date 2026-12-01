@@ -1,15 +1,15 @@
 // ==UserScript==
-// @name         IG Clean Downloader (HQ Media, Thumbnails, Avatars & Picker)
+// @name         jayeshvegda
 // @namespace    https://github.com/mandy321/ig-clean-downloader
 // @version      1.6.1
-// @author       mandy321
+// @author       jayeshvegda
 // @license      MIT
 // @description  Download or preview in a new tab the highest-quality Instagram posts, carousels, reels, stories, highlights, video thumbnails, and HD profile pictures, with thumbnail picker modal, story tagged profiles, and native video controls.
 // @icon         https://www.google.com/s2/favicons?domain=www.instagram.com&sz=32
-// @homepageURL  https://github.com/mandy321/ig-clean-downloader
-// @supportURL   https://github.com/mandy321/ig-clean-downloader/issues
-// @downloadURL  https://github.com/mandy321/ig-clean-downloader/releases/latest/download/ig-clean-downloader.user.js
-// @updateURL    https://github.com/mandy321/ig-clean-downloader/releases/latest/download/ig-clean-downloader.user.js
+// @homepageURL  https://github.com/JayeshVegda/ig-clean-downloader
+// @supportURL   https://github.com/JayeshVegda/ig-clean-downloader/issues
+// @downloadURL  https://raw.githubusercontent.com/JayeshVegda/ig-clean-downloader/main/ig-clean-downloader.user.js
+// @updateURL    https://raw.githubusercontent.com/JayeshVegda/ig-clean-downloader/main/ig-clean-downloader.user.js
 // @match        https://*.instagram.com/*
 // @run-at       document-start
 // @grant        GM_addStyle
@@ -18,6 +18,7 @@
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
 // @grant        GM_setValue
+// @grant        GM_registerMenuCommand
 // @grant        unsafeWindow
 // @connect      cdninstagram.com
 // @connect      fbcdn.net
@@ -73,10 +74,26 @@
         }
     };
 
-    const mediaByCode = new Map();
-    const mediaById = new Map();
-    const userByName = new Map();
-    const storyTrays = new Map();
+    class BoundedMap extends Map {
+        constructor(maxSize = 500) {
+            super();
+            this.maxSize = maxSize;
+        }
+        set(key, value) {
+            if (this.has(key)) this.delete(key);
+            super.set(key, value);
+            if (this.size > this.maxSize) {
+                const oldestKey = this.keys().next().value;
+                this.delete(oldestKey);
+            }
+            return this;
+        }
+    }
+
+    const mediaByCode = new BoundedMap(500);
+    const mediaById = new BoundedMap(500);
+    const userByName = new BoundedMap(400);
+    const storyTrays = new BoundedMap(200);
     const inFlightPosts = new Map();
     const inFlightUsers = new Map();
     const inFlightStories = new Map();
@@ -84,6 +101,24 @@
     let cachedTokens = null;
     let savedVolume = typeof GM_getValue === 'function' ? GM_getValue('ig_clean_volume', 1) : 1;
     const pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+
+    let toastTimer = null;
+    function showToast(message, type = 'info', duration = 2600) {
+        if (!message || !document.body) return;
+        let toast = document.querySelector('.ig-clean-toast');
+        if (!toast) {
+            toast = document.createElement('div');
+            toast.className = 'ig-clean-toast';
+            document.body.appendChild(toast);
+        }
+        toast.textContent = message;
+        toast.dataset.type = type;
+        toast.classList.add('is-visible');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => {
+            toast?.classList.remove('is-visible');
+        }, duration);
+    }
 
     // -------------------------------------------------------------------------
     // 1. Media Extractors, Quality Ranking & Safe Merging
@@ -356,9 +391,40 @@
         return url.includes('graphql') || url.includes('/api/v1/');
     }
 
+    function sniffGraphQLDocId(url, body) {
+        if (!url || !url.includes('graphql') || !body) return;
+        try {
+            let name = null;
+            let docId = null;
+            if (typeof body === 'string') {
+                const params = new URLSearchParams(body);
+                name = params.get('fb_api_req_friendly_name');
+                docId = params.get('doc_id');
+            } else if (body instanceof URLSearchParams) {
+                name = body.get('fb_api_req_friendly_name');
+                docId = body.get('doc_id');
+            } else if (typeof FormData !== 'undefined' && body instanceof FormData) {
+                name = body.get('fb_api_req_friendly_name');
+                docId = body.get('doc_id');
+            }
+            if (name && docId && /^\d+$/.test(String(docId))) {
+                for (const doc of Object.values(GQL_DOCS)) {
+                    if (doc.name === name && doc.id !== String(docId)) {
+                        doc.id = String(docId);
+                    }
+                }
+            }
+        } catch (_) {}
+    }
+
     const origFetch = pageWin.fetch;
     if (typeof origFetch === 'function') {
         pageWin.fetch = async function (...args) {
+            try {
+                const url = resolveRequestUrl(args[0]);
+                const init = args[1] || (args[0] && typeof args[0] === 'object' ? args[0] : null);
+                if (url.includes('graphql') && init?.body) sniffGraphQLDocId(url, init.body);
+            } catch (_) {}
             const res = await origFetch.apply(this, args);
             try {
                 const url = resolveRequestUrl(args[0]);
@@ -376,7 +442,12 @@
         this._igUrl = typeof url === 'string' ? url : '';
         return origOpen.apply(this, arguments);
     };
-    pageWin.XMLHttpRequest.prototype.send = function () {
+    pageWin.XMLHttpRequest.prototype.send = function (body) {
+        try {
+            if (this._igUrl && this._igUrl.includes('graphql') && body) {
+                sniffGraphQLDocId(this._igUrl, body);
+            }
+        } catch (_) {}
         this.addEventListener('load', function () {
             try {
                 if (isIgApiUrl(this._igUrl)) {
@@ -1397,7 +1468,7 @@
     }
 
     function openUrlInNewTab(url) {
-        if (!url) return alert('Could not find media URL.');
+        if (!url) return showToast('Could not find media URL.', 'error');
         console.log('[IG Clean] Opening tab:', url);
         if (typeof GM_openInTab === 'function') {
             GM_openInTab(url, { active: true, insert: true });
@@ -1407,7 +1478,7 @@
     }
 
     function downloadFile(url, filename) {
-        if (!url) return alert('Could not find media URL.');
+        if (!url) return showToast('Could not find media URL.', 'error');
         const safeName = sanitizeFilename(filename);
         const isImg = /\.(jpe?g|png|webp)$/i.test(safeName);
 
@@ -1639,6 +1710,7 @@
         });
 
         const batchSave = (list) => {
+            if (list.length > 1) showToast(`Downloading ${list.length} items...`);
             list.forEach((entry, i) => {
                 setTimeout(() => downloadFile(entry.url, entry.filename), i * 450);
             });
@@ -1647,13 +1719,13 @@
 
         dlSelectedBtn.addEventListener('click', () => {
             const chosen = entries.filter((_, i) => checkboxes[i].checked);
-            if (!chosen.length) return alert('Select at least one item.');
+            if (!chosen.length) return showToast('Select at least one item.', 'error');
             batchSave(chosen);
         });
         dlAllBtn.addEventListener('click', () => batchSave(entries));
         dlAllVideosBtn.addEventListener('click', () => {
             const videoEntries = entries.filter(e => e.isVideo);
-            if (!videoEntries.length) return alert('No videos found.');
+            if (!videoEntries.length) return showToast('No videos found.', 'error');
             batchSave(videoEntries);
         });
         dlAllThumbsBtn.addEventListener('click', () => {
@@ -1663,7 +1735,7 @@
                     url: e.thumbUrl || e.url,
                     filename: e.isVideo ? (e.thumbFilename || `${e.filename.replace(/\.(mp4|jpe?g)$/i, '')}_thumb.jpg`) : e.filename
                 }));
-            if (!thumbEntries.length) return alert('No thumbnails found.');
+            if (!thumbEntries.length) return showToast('No thumbnails found.', 'error');
             batchSave(thumbEntries);
         });
 
@@ -1858,7 +1930,7 @@
         }
 
         if (mode === 'all') {
-            if (!tray.length) return alert('Could not find story/highlight tray items.');
+            if (!tray.length) return showToast('Could not find story/highlight tray items.', 'error');
             const storyScope = container.closest?.('section') || container;
             return openPickerModal('Story / Highlight Picker', buildStoryPickerEntries(tray, storyScope));
         }
@@ -1923,7 +1995,7 @@
         };
 
         const video = pickVideo(activeScope) || pickVideo(container);
-        if (!video) return alert('No playable video found to capture.');
+        if (!video) return showToast('No playable video found to capture.', 'error');
 
         const canvasToPngBlob = (vid) => new Promise((resolve, reject) => {
             try {
@@ -1944,7 +2016,7 @@
         } catch (err) {
             const src = video.currentSrc || video.src;
             if (!src || src.startsWith('blob:') || typeof GM_xmlhttpRequest !== 'function') {
-                return alert(`Could not capture frame: ${err.message || err}`);
+                return showToast(`Could not capture frame: ${err.message || err}`, 'error');
             }
             // Fallback for direct cross-origin video URLs that taint the canvas
             blob = await new Promise((resolve, reject) => {
@@ -1984,7 +2056,7 @@
                     ontimeout: () => reject(new Error('Video fetch timed out'))
                 });
             }).catch((e) => {
-                alert(`Could not capture frame: ${e.message || e}`);
+                showToast(`Could not capture frame: ${e.message || e}`, 'error');
                 return null;
             });
         }
@@ -2139,7 +2211,7 @@
                     });
                 });
                 if (entries.length) return openPickerModal(`Post ${shortcode || ''}`, entries);
-                return alert('Could not find post media or thumbnails.');
+                return showToast('Could not find post media or thumbnails.', 'error');
             }
 
             const dateStr = formatDatePrefix(activeItem, container) || formatDatePrefix(media, container);
@@ -2344,8 +2416,14 @@
                 });
             });
 
-            range.addEventListener('pointerdown', () => { seekbar._igDragging = true; });
-            window.addEventListener('pointerup', () => { seekbar._igDragging = false; });
+            range.addEventListener('pointerdown', (e) => {
+                seekbar._igDragging = true;
+                try { range.setPointerCapture(e.pointerId); } catch (_) {}
+            });
+            const endDrag = () => { seekbar._igDragging = false; };
+            range.addEventListener('pointerup', endDrag);
+            range.addEventListener('pointercancel', endDrag);
+            range.addEventListener('lostpointercapture', endDrag);
             range.addEventListener('input', () => {
                 const vid = seekbar._igVideo;
                 if (!vid || !Number.isFinite(vid.duration) || vid.duration <= 0) return;
@@ -2489,6 +2567,22 @@
         }
 
         syncVideoSeekbar(container, isStory);
+
+        if (!container.dataset.igCarouselWatch) {
+            container.dataset.igCarouselWatch = '1';
+            let resyncTimer = null;
+            const queueResync = () => {
+                clearTimeout(resyncTimer);
+                resyncTimer = setTimeout(() => injectButtons(container, isStory), 280);
+            };
+            container.addEventListener('click', (e) => {
+                if (e.target.closest('.ig-clean-bar, .ig-clean-seekbar')) return;
+                if (e.target.closest('button[aria-label], [role="button"]')) queueResync();
+            }, true);
+            container.addEventListener('transitionend', (e) => {
+                if (e.propertyName === 'transform') queueResync();
+            });
+        }
     }
 
     function injectProfileAvatarButton() {
@@ -2915,10 +3009,127 @@
                 font-size: 13px;
                 padding: 8px 0;
             }
+            .ig-clean-toast {
+                position: fixed;
+                bottom: 24px;
+                left: 50%;
+                transform: translate(-50%, 12px);
+                z-index: 100001;
+                padding: 8px 14px;
+                border-radius: 999px;
+                background: rgba(20, 22, 28, 0.88);
+                backdrop-filter: blur(10px);
+                -webkit-backdrop-filter: blur(10px);
+                border: 1px solid rgba(255, 255, 255, 0.14);
+                color: #fff;
+                font-size: 12.5px;
+                font-weight: 500;
+                font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+                box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+                pointer-events: none;
+                opacity: 0;
+                transition: opacity 0.18s ease, transform 0.18s ease;
+            }
+            .ig-clean-toast[data-type="error"] {
+                border-color: rgba(239, 68, 68, 0.55);
+                background: rgba(45, 16, 20, 0.92);
+            }
+            .ig-clean-toast.is-visible {
+                opacity: 1;
+                transform: translate(-50%, 0);
+            }
         `);
 
+        let lastHoveredContainer = null;
+        document.addEventListener('pointermove', (e) => {
+            const hit = e.target?.closest?.('[data-ig-clean-attached]');
+            if (hit) lastHoveredContainer = hit;
+        }, { passive: true });
+
+        const findActiveShortcutContainer = () => {
+            if (lastHoveredContainer && lastHoveredContainer.isConnected) {
+                const r = lastHoveredContainer.getBoundingClientRect();
+                if (r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < (window.innerHeight || 900)) {
+                    return lastHoveredContainer;
+                }
+            }
+            const dialogMatch = document.querySelector('[role="dialog"] [data-ig-clean-attached]');
+            if (dialogMatch) return dialogMatch;
+
+            const vw = window.innerWidth || 1280;
+            const vh = window.innerHeight || 800;
+            let best = null;
+            let bestArea = 0;
+            document.querySelectorAll('[data-ig-clean-attached]').forEach(el => {
+                const r = el.getBoundingClientRect();
+                const ix = Math.max(0, Math.min(r.right, vw) - Math.max(r.left, 0));
+                const iy = Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0));
+                const area = ix * iy;
+                if (area > bestArea) {
+                    bestArea = area;
+                    best = el;
+                }
+            });
+            return best;
+        };
+
+        const triggerShortcutAction = (action) => {
+            const container = findActiveShortcutContainer();
+            if (!container) {
+                showToast('No active post or story found.', 'error');
+                return false;
+            }
+            if (action === 'media') {
+                showToast(location.pathname.startsWith('/stories/') ? 'Downloading story...' : 'Downloading highest quality...');
+                handleAction(container, 'media', container.querySelector('.ig-clean-dl-btn'));
+            } else if (action === 'thumb') {
+                showToast('Downloading thumbnail...');
+                handleAction(container, 'thumb', container.querySelector('.ig-clean-th-btn'));
+            } else if (action === 'frame_or_thumb') {
+                if (findActiveVideo(container)) {
+                    showToast('Capturing exact video frame...');
+                    handleAction(container, 'frame', container.querySelector('.ig-clean-frame-btn'));
+                } else {
+                    showToast('Downloading thumbnail...');
+                    handleAction(container, 'thumb', container.querySelector('.ig-clean-th-btn'));
+                }
+            } else if (action === 'all') {
+                handleAction(container, 'all', container.querySelector('.ig-clean-all-btn'));
+            }
+            return true;
+        };
+
+        if (typeof GM_registerMenuCommand === 'function') {
+            GM_registerMenuCommand('Download Story / Post (Alt+S)', () => triggerShortcutAction('media'), { accessKey: 's', autoClose: true });
+            GM_registerMenuCommand('Capture Frame / Thumbnail (Alt+F)', () => triggerShortcutAction('frame_or_thumb'), { accessKey: 'f', autoClose: true });
+            GM_registerMenuCommand('Download Thumbnail (Alt+T)', () => triggerShortcutAction('thumb'), { accessKey: 't', autoClose: true });
+            GM_registerMenuCommand('Open Visual Picker (Alt+P)', () => triggerShortcutAction('all'), { accessKey: 'p', autoClose: true });
+        }
+
         document.addEventListener('keydown', (e) => {
-            if (e.key === 'Escape') closeModals();
+            if (e.key === 'Escape') {
+                closeModals();
+                return;
+            }
+            if (e.ctrlKey || e.metaKey || e.repeat) return;
+            if (document.querySelector('.ig-clean-modal-backdrop')) return;
+            const t = e.target;
+            const isTyping = !!(t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable));
+            if (isTyping && !e.altKey) return;
+
+            const key = e.key.toLowerCase();
+            if (e.altKey) {
+                if (key === 's') { e.preventDefault(); triggerShortcutAction('media'); }
+                else if (key === 'f') { e.preventDefault(); triggerShortcutAction('frame_or_thumb'); }
+                else if (key === 't') { e.preventDefault(); triggerShortcutAction('thumb'); }
+                else if (key === 'p') { e.preventDefault(); triggerShortcutAction('all'); }
+                return;
+            }
+
+            if (key === 'd') { e.preventDefault(); triggerShortcutAction('media'); }
+            else if (key === 't') { e.preventDefault(); triggerShortcutAction('thumb'); }
+            else if (key === 'f') { e.preventDefault(); triggerShortcutAction('frame_or_thumb'); }
+            else if (key === 'p') { e.preventDefault(); triggerShortcutAction('all'); }
         });
 
         scanAndAttach();
