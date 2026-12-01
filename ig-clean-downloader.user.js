@@ -189,7 +189,14 @@
         if (Array.isArray(versions) && versions.length) {
             const sorted = versions
                 .filter(v => v?.url)
-                .sort((a, b) => ((b.width || 0) * (b.height || 0)) - ((a.width || 0) * (a.height || 0)));
+                .sort((a, b) => {
+                    const areaDiff = ((b.width || 0) * (b.height || 0)) - ((a.width || 0) * (a.height || 0));
+                    if (areaDiff !== 0) return areaDiff;
+                    const bwDiff = (b.bandwidth || b.bitrate || 0) - (a.bandwidth || a.bitrate || 0);
+                    if (bwDiff !== 0) return bwDiff;
+                    // IG API: type 101 is the primary HD muxed stream
+                    return (a.type || 999) - (b.type || 999);
+                });
             if (sorted[0]?.url) return sorted[0].url;
         }
         return (
@@ -3101,7 +3108,7 @@
 
         if (typeof GM_registerMenuCommand === 'function') {
             GM_registerMenuCommand('Download Story / Post (Alt+S)', () => triggerShortcutAction('media'), { accessKey: 's', autoClose: true });
-            GM_registerMenuCommand('Capture Frame / Thumbnail (Alt+F)', () => triggerShortcutAction('frame_or_thumb'), { accessKey: 'f', autoClose: true });
+            GM_registerMenuCommand('Capture Frame / Thumbnail (Alt+Z)', () => triggerShortcutAction('frame_or_thumb'), { accessKey: 'z', autoClose: true });
             GM_registerMenuCommand('Download Thumbnail (Alt+T)', () => triggerShortcutAction('thumb'), { accessKey: 't', autoClose: true });
             GM_registerMenuCommand('Open Visual Picker (Alt+P)', () => triggerShortcutAction('all'), { accessKey: 'p', autoClose: true });
         }
@@ -3120,7 +3127,7 @@
             const key = e.key.toLowerCase();
             if (e.altKey) {
                 if (key === 's') { e.preventDefault(); triggerShortcutAction('media'); }
-                else if (key === 'f') { e.preventDefault(); triggerShortcutAction('frame_or_thumb'); }
+                else if (key === 'z') { e.preventDefault(); triggerShortcutAction('frame_or_thumb'); }
                 else if (key === 't') { e.preventDefault(); triggerShortcutAction('thumb'); }
                 else if (key === 'p') { e.preventDefault(); triggerShortcutAction('all'); }
                 return;
@@ -3128,7 +3135,7 @@
 
             if (key === 'd') { e.preventDefault(); triggerShortcutAction('media'); }
             else if (key === 't') { e.preventDefault(); triggerShortcutAction('thumb'); }
-            else if (key === 'f') { e.preventDefault(); triggerShortcutAction('frame_or_thumb'); }
+            else if (key === 'z' || key === 'f') { e.preventDefault(); triggerShortcutAction('frame_or_thumb'); }
             else if (key === 'p') { e.preventDefault(); triggerShortcutAction('all'); }
         });
 
