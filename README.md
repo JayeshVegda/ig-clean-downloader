@@ -1,16 +1,14 @@
-# IG Clean Downloader
+# IG Clean Downloader (JayeshVegda Edition)
 
-**Download & preview Instagram's highest-quality Photos, Reels, Carousels, Stories, Highlights, Thumbnails & Exact Video Frames — with zero ads, zero tracking, and zero bloat.**
+> Forked from and full credit to **[mandy321/ig-clean-downloader](https://github.com/mandy321/ig-clean-downloader)** — built on mandy321's zero-bloat local extraction engine with custom keyboard shortcuts, explicit `story_`/`post_` naming, download deduplication, and reliability upgrades.
 
-[![Latest Release](https://img.shields.io/github/v/release/mandy321/ig-clean-downloader?style=for-the-badge&color=ff4d6d)](https://github.com/mandy321/ig-clean-downloader/releases/latest)
-[![Greasy Fork Installs](https://img.shields.io/greasyfork/dt/607739?style=for-the-badge&color=ef4444&label=Greasy%20Fork%20Installs)](https://greasyfork.org/en/scripts/607739-ig-clean-downloader-hq-media-thumbnails-avatars-picker)
-[![Downloads](https://img.shields.io/github/downloads/mandy321/ig-clean-downloader/total?style=for-the-badge&color=10b981)](https://github.com/mandy321/ig-clean-downloader/releases)
-[![Stars](https://img.shields.io/github/stars/mandy321/ig-clean-downloader?style=for-the-badge&color=f59e0b)](https://github.com/mandy321/ig-clean-downloader/stargazers)
-[![Views](https://komarev.com/ghpvc/?username=mandy321-ig-clean-downloader&style=for-the-badge&color=0ea5e9&label=VIEWS)](https://github.com/mandy321/ig-clean-downloader)
-[![Last Commit](https://img.shields.io/github/last-commit/mandy321/ig-clean-downloader?style=for-the-badge&color=8b5cf6)](https://github.com/mandy321/ig-clean-downloader/commits/main)
-[![License](https://img.shields.io/github/license/mandy321/ig-clean-downloader?style=for-the-badge&color=6c757d)](https://github.com/mandy321/ig-clean-downloader/blob/main/LICENSE)
+**Download & preview Instagram's highest-quality Photos, Reels, Carousels, Stories, Highlights, Thumbnails & Exact Video Frames — 100% locally in your browser with zero ads, zero tracking, and zero ZIPs.**
 
-**[⚡ 1-Click Install (GitHub)](https://github.com/mandy321/ig-clean-downloader/releases/latest/download/ig-clean-downloader.user.js)** · **[🍴 Install via Greasy Fork](https://greasyfork.org/en/scripts/607739-ig-clean-downloader-hq-media-thumbnails-avatars-picker)** · **[All Releases](https://github.com/mandy321/ig-clean-downloader/releases)** · **[Report a Bug](https://github.com/mandy321/ig-clean-downloader/issues)**
+[![Stars](https://img.shields.io/github/stars/JayeshVegda/ig-clean-downloader?style=for-the-badge&color=f59e0b)](https://github.com/JayeshVegda/ig-clean-downloader/stargazers)
+[![Last Commit](https://img.shields.io/github/last-commit/JayeshVegda/ig-clean-downloader?style=for-the-badge&color=8b5cf6)](https://github.com/JayeshVegda/ig-clean-downloader/commits/main)
+[![License](https://img.shields.io/github/license/JayeshVegda/ig-clean-downloader?style=for-the-badge&color=6c757d)](https://github.com/JayeshVegda/ig-clean-downloader/blob/main/LICENSE)
+
+**[⚡ 1-Click Install (Raw GitHub)](https://raw.githubusercontent.com/JayeshVegda/ig-clean-downloader/main/ig-clean-downloader.user.js)** · **[Upstream Repo (mandy321)](https://github.com/mandy321/ig-clean-downloader)** · **[Report a Bug](https://github.com/JayeshVegda/ig-clean-downloader/issues)**
 
 ---
 
@@ -20,17 +18,12 @@ Most Instagram downloaders are either **ad-filled websites** that force you to p
 
 **IG Clean Downloader** runs **100% locally inside your browser** as a lightweight userscript:
 
-- **Untransformed Originals:** Automatically picks the highest `width × height` source (avoiding `stp`-resized thumbnails, with highest-bandwidth DASH fallback).
+- **Untransformed Originals:** Picks the highest `width × height` source (avoiding `stp`-resized thumbnails, breaking video ties by highest bitrate/`type: 101`, with highest-bandwidth DASH fallback).
 - **Zero External Servers:** Nothing leaves your browser. No logins, no cookies sent anywhere, no ads.
-- **Frosted-Glass UI:** Blends into Instagram's dark & light layouts without cluttering your feed.
+- **Explicit `story_` & `post_` Filenames:** Unambiguous naming (`<username>_YYYY-MM-DD_story_<id>.ext` and `<username>_YYYY-MM-DD_post_<shortcode>_<idx>.ext`).
+- **Duplicate Download Protection:** Remembers downloaded IDs/filenames persistently so clicking twice never creates ` (1).mp4` / ` (1).jpg` duplicates.
+- **Keyboard Shortcuts + Tampermonkey Menu:** Instant `Alt+S` / `Alt+Z` / `Alt+T` / `Alt+P` hotkeys plus official `GM_registerMenuCommand` entries.
 - **Exact Frame Capture + Built-In Seekbar:** Scrub any Reel, Video Post, or Story frame-by-frame (`±0.04s`) and save or preview the exact moment as a lossless `.png`.
-- **Visual Carousel & Story Picker:** Preview every slide and video thumbnail in a clean grid before downloading one, several, or all.
-
-<!--
-📸 TIP: Add 2–3 screenshots or a short GIF here (e.g., in an `assets/` folder) to boost stars & installs:
-![Action Pill & Seekbar Demo](assets/demo-seekbar.png)
-![Visual Picker Modal](assets/demo-picker.png)
--->
 
 ---
 
@@ -39,53 +32,61 @@ Most Instagram downloaders are either **ad-filled websites** that force you to p
 <table>
   <tr>
     <td align="center" width="33%">
-      <img src="https://raw.githubusercontent.com/mandy321/ig-clean-downloader/main/assets/post-carousel-pill.jpg" alt="Photo & Carousel Action Pill" width="100%" /><br />
+      <img src="https://raw.githubusercontent.com/JayeshVegda/ig-clean-downloader/main/assets/post-carousel-pill.jpg" alt="Photo & Carousel Action Pill" width="100%" /><br />
       <sub><b>Photo & Carousel Pill</b><br />Download · New Tab · Visual Picker</sub>
     </td>
     <td align="center" width="33%">
-      <img src="https://raw.githubusercontent.com/mandy321/ig-clean-downloader/main/assets/video-seekbar-frame-capture.jpg" alt="Video Seekbar & Exact Frame Capture" width="100%" /><br />
+      <img src="https://raw.githubusercontent.com/JayeshVegda/ig-clean-downloader/main/assets/video-seekbar-frame-capture.jpg" alt="Video Seekbar & Exact Frame Capture" width="100%" /><br />
       <sub><b>Video / Reel Seekbar & Frame Capture</b><br />Scrub ±0.04s · Save or Preview PNG</sub>
     </td>
     <td align="center" width="33%">
-      <img src="https://raw.githubusercontent.com/mandy321/ig-clean-downloader/main/assets/story-highlight-pill.jpg" alt="Story & Highlight Controls" width="100%" /><br />
+      <img src="https://raw.githubusercontent.com/JayeshVegda/ig-clean-downloader/main/assets/story-highlight-pill.jpg" alt="Story & Highlight Controls" width="100%" /><br />
       <sub><b>Stories & Highlights</b><br />Save · Tagged Profiles (@) · Picker</sub>
     </td>
   </tr>
 </table>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/mandy321/ig-clean-downloader/main/assets/story-tagged-profiles.png" alt="Story Tagged Profiles Popup" width="360" /><br />
+  <img src="https://raw.githubusercontent.com/JayeshVegda/ig-clean-downloader/main/assets/story-tagged-profiles.png" alt="Story Tagged Profiles Popup" width="360" /><br />
   <sub><b>Tagged Profiles Popup</b> — Clickable list of accounts mentioned/tagged in any Story or Highlight</sub>
 </p>
 
 ---
 
-## Key Features
+## Keyboard Shortcuts & Tampermonkey Menu
 
-- **1-Click Save & New-Tab Preview:**
-  - Save (`↓`) or open in a new tab (`↗`) for **Posts, Carousels, Reels, Stories, Highlights, and HD Profile Pictures**.
-- **Video & Reel Playback Seekbar:**
-  - Floating frosted-glass scrubber on video Posts, Reels, and Stories with **Play/Pause** (`▶` / `❚❚`), **Frame-Step** (`‹` / `›` ±`0.04s`), smooth timeline scrubbing, and live time readout.
-  - Also supports right-click to toggle native HTML5 video controls, with automatic volume memory across videos.
-- **Exact Video Frame Capture (`📷` / `🔍`):**
-  - Freeze any video or Reel on the exact moment you want and **save** (`📷`) or **preview in a new tab** (`🔍`) at full native video resolution as a lossless `.png`.
-- **Dedicated Video Thumbnail Tools (`🖼` / `👁`):**
-  - Download or preview the highest-resolution cover thumbnail for any Video Post, Reel, or Video Story.
-- **Visual Media & Thumbnail Picker (`☁️`):**
-  - Clean modal showing all slides, videos, and thumbnails with checkboxes, **Select All**, **Download Selected**, **Download All**, **Save All Videos**, and **Save All Thumbnails**.
-- **Story Power Tools:**
-  - **Tagged Profiles (`@`):** Lists accounts tagged or mentioned in the current Story/Highlight with clickable profile links.
-  - **Auto-Skip "View Story" Gate:** Automatically clicks Instagram's *"View story"* prompt when opening story links.
-- **Clean Smart Filenames:**
-  - Automatically formats downloads as `username_YYYY-MM-DD_shortcode.mp4` (or `.jpg` / `_thumb.jpg` / `_frame.png`).
+All actions work on the hovered post, open post modal, or active Story/Highlight (and are automatically ignored while typing in comments/DMs/search):
+
+| Shortcut | Alternate Key | Tampermonkey Menu | Action |
+| :--- | :---: | :--- | :--- |
+| **`Alt + S`** | **`D`** | `Download Story / Post` | Download full video (`.mp4`) or photo (`.jpg`) |
+| **`Alt + Z`** | **`Z`** / **`F`** | `Capture Frame / Thumbnail` | Capture exact video frame (`.png`), or thumbnail (`.jpg`) if image |
+| **`Alt + T`** | **`T`** | `Download Thumbnail` | Download highest-resolution cover thumbnail (`.jpg`) |
+| **`Alt + P`** | **`P`** | `Open Visual Picker` | Open Visual Media & Thumbnail Picker modal |
+| **`Esc`** | — | — | Close any open modal |
 
 ---
 
-## Installation (30 Seconds)
+## Filename & Deduplication Rules
 
-1. Install **[Tampermonkey](https://www.tampermonkey.net/)** or **[Violentmonkey](https://violentmonkey.github.io/)** (Chrome, Brave, Edge, or Firefox).
-2. Click **[Install ig-clean-downloader.user.js](https://github.com/mandy321/ig-clean-downloader/releases/latest/download/ig-clean-downloader.user.js)** (or install from **[Greasy Fork](https://greasyfork.org/en/scripts/607739-ig-clean-downloader-hq-media-thumbnails-avatars-picker)**) and confirm **Install**.
-3. Refresh `instagram.com` — you're ready to go.
+- **Stories & Highlights:** `<username>_YYYY-MM-DD_story_<id>.mp4` (or `.jpg`, `_thumb.jpg`, `_tX.Xs_frame.png`)
+- **Posts, Carousels & Reels:** `<username>_YYYY-MM-DD_post_<shortcode>_<idx>.mp4` (or `.jpg`, `_thumb.jpg`, `_tX.Xs_frame.png`)
+- **Avatars:** `<username>_avatar.jpg`
+- **Deduplication:** Downloaded filenames are stored in `GM_getValue` (`ig_clean_downloaded`, up to 2,500 recent items). Re-triggering an already-downloaded item shows a toast and skips the duplicate save.
+
+---
+
+## Installation & Tampermonkey Setup
+
+1. Install **[Tampermonkey](https://www.tampermonkey.net/)** (Chrome, Brave, Edge, or Firefox).
+2. **Chromium MV3 Permissions** (`chrome://extensions` or `brave://extensions` → **Tampermonkey → Details**):
+   - Turn **ON** **Allow User Scripts** (or **Developer Mode** on older browsers).
+   - Set **Site access** to **On all sites**.
+3. *(Recommended)* In **Tampermonkey Dashboard → Settings**:
+   - Set **Config Mode** to **Advanced**.
+   - Set **Downloads → Download Mode** to **Browser API** for reliable custom filenames.
+4. Click **[Install ig-clean-downloader.user.js](https://raw.githubusercontent.com/JayeshVegda/ig-clean-downloader/main/ig-clean-downloader.user.js)** and confirm **Install**.
+5. Refresh `instagram.com`.
 
 ---
 
@@ -95,7 +96,7 @@ Most Instagram downloaders are either **ad-filled websites** that force you to p
 | :--- | :--- | :--- |
 | **↓** | Download highest-quality photo, video, or avatar | Posts, Reels, Stories, Highlights, Profiles |
 | **↗** | Open highest-quality media or avatar in a new tab | Posts, Reels, Stories, Highlights, Profiles |
-| **☁️** | Open Visual Media & Thumbnail Picker Modal | Posts, Carousels, Reels, Stories, Highlights |
+| **☁️** | Open Visual Media & Thumbnail Picker Modal (individual saves, never ZIP) | Posts, Carousels, Reels, Stories, Highlights |
 | **🖼** | Download highest-resolution video thumbnail | Video Posts, Reels, Video Stories |
 | **👁** | Preview highest-resolution video thumbnail in a new tab | Video Posts, Reels, Video Stories |
 | **📷** | Capture exact current video frame as lossless `.png` | Video Posts, Reels, Video Stories |
@@ -105,18 +106,20 @@ Most Instagram downloaders are either **ad-filled websites** that force you to p
 ---
 
 <details>
-<summary><strong>Under the Hood (How It Works)</strong></summary>
+<summary><strong>Under the Hood & Fork Improvements</strong></summary>
 
-- **Zero-Hang Extraction Pipeline:** Passively indexes Instagram's SSR JSON, streaming NDJSON, GraphQL responses, and React Fiber state first—falling back to authenticated Polaris Web GraphQL (`PolarisPostRootQuery`, Stories, Highlights, Profiles) and `/api/v1/` REST + permalink HTML only when needed.
-- **Reliable Native Saves:** Uses `GM_download` with automatic `GM_xmlhttpRequest` → `Blob` fallback for Chrome, Brave, Edge, Firefox, and Chromium MV3.
-- **Zero-Taint Frame Capture:** Captures MSE `blob:` video frames directly via an offscreen `<canvas>`, with an automatic `GM_xmlhttpRequest` blob fallback if a cross-origin video source taints the canvas.
+- **Zero-Hang Extraction Pipeline (by mandy321):** Passively indexes Instagram's SSR JSON, streaming NDJSON, GraphQL responses, and React Fiber state first—falling back to authenticated Polaris Web GraphQL, `/api/v1/` REST, and permalink HTML only when needed.
+- **Dynamic GraphQL `doc_id` Sniffing:** Automatically learns rotated `doc_id` values from live `/graphql/query` requests.
+- **Carousel Resync & Memory Safety:** Resyncs seekbars/buttons on carousel slide transitions, uses pointer capture to avoid listener leaks, and caps in-memory media caches (`BoundedMap`).
+- **Non-Blocking Toasts:** Frosted-glass status notifications replace blocking `alert()` dialogs.
+- **Reliable Native Saves:** Uses `GM_download` with automatic `GM_xmlhttpRequest` → `Blob` fallback.
 
 </details>
 
 ---
 
-## Support & License
+## Credits & License
 
-If this script saves you time, consider giving it a **⭐ Star** on GitHub!
-
-MIT License — see [LICENSE](https://github.com/mandy321/ig-clean-downloader/blob/main/LICENSE).
+- **Original Author:** **[mandy321](https://github.com/mandy321/ig-clean-downloader)** — creator of the core IG Clean Downloader architecture and extraction pipeline.
+- **Fork Maintainer:** **[JayeshVegda](https://github.com/JayeshVegda/ig-clean-downloader)**
+- **License:** MIT License — see [LICENSE](https://github.com/JayeshVegda/ig-clean-downloader/blob/main/LICENSE).
