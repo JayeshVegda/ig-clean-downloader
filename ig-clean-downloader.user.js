@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         jayeshvegda
 // @namespace    https://github.com/mandy321/ig-clean-downloader
-// @version      1.6.1
+// @version      1.7.0
 // @author       jayeshvegda
 // @license      MIT
 // @description  Download or preview in a new tab the highest-quality Instagram posts, carousels, reels, stories, highlights, video thumbnails, and HD profile pictures, with thumbnail picker modal, story tagged profiles, and native video controls.
