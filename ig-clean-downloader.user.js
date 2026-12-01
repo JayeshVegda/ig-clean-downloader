@@ -1949,6 +1949,67 @@
         return downloadFile(imageUrl, `${baseName}.jpg`);
     }
 
+    let unfollowInFlight = false;
+    async function unfollowStoryAuthor(container) {
+        if (!location.pathname.startsWith('/stories/')) {
+            showToast('Alt+Q only works while viewing a story.', 'error');
+            return;
+        }
+        if (unfollowInFlight) return;
+        unfollowInFlight = true;
+        try {
+            const hlMatch = location.pathname.match(/\/stories\/highlights\/(\d+)/);
+            const stMatch = location.pathname.match(/\/stories\/([^/]+)(?:\/(\d+))?/);
+            const storyUserFromUrl = (!hlMatch && stMatch?.[1] && stMatch[1] !== 'highlights') ? stMatch[1] : null;
+            const storyId = stMatch?.[2] || null;
+            const storyScope = container?.closest?.('section') || container || document.querySelector('section');
+            const item = (storyId && mediaById.get(storyId)) || null;
+            const username = storyUserFromUrl || getUsernameFromContainer(storyScope, item);
+
+            if (!username || username === 'instagram') {
+                showToast('Could not identify story author.', 'error');
+                return;
+            }
+
+            let user = userByName.get(username.toLowerCase()) || null;
+            let userId = user?.id || user?.pk || null;
+            if (!userId) {
+                user = await fetchUserProfileSmart(username);
+                userId = user?.id || user?.pk || null;
+            }
+            if (!userId) {
+                showToast(`Could not resolve user ID for @${username}.`, 'error');
+                return;
+            }
+
+            showToast(`Unfollowing @${username}...`);
+            const fetcher = typeof origFetch === 'function' ? (...a) => origFetch.apply(pageWin, a) : pageWin.fetch.bind(pageWin);
+            const res = await fetcher(`/api/v1/friendships/destroy/${encodeURIComponent(userId)}/`, {
+                method: 'POST',
+                credentials: 'include',
+                headers: {
+                    ...getIgHeaders(),
+                    'Content-Type': 'application/x-www-form-urlencoded'
+                },
+                body: `user_id=${encodeURIComponent(userId)}&container_module=stories`
+            });
+            if (!res.ok) {
+                showToast(`Unfollow failed (HTTP ${res.status}) for @${username}.`, 'error');
+                return;
+            }
+            const data = await res.json().catch(() => null);
+            if (data?.status === 'ok' || data?.friendship_status?.following === false) {
+                showToast(`Unfollowed @${username}`);
+            } else {
+                showToast(`Could not unfollow @${username}.`, 'error');
+            }
+        } catch (err) {
+            showToast(`Unfollow failed: ${err?.message || err}`, 'error');
+        } finally {
+            unfollowInFlight = false;
+        }
+    }
+
     async function handleStoryAction(container, mode) {
         const isNewTab = (mode === 'newtab');
         const isThumbNewTab = (mode === 'thumb_newtab');
@@ -3132,6 +3193,10 @@
         };
 
         const triggerShortcutAction = (action) => {
+            if (action === 'unfollow_story') {
+                unfollowStoryAuthor(findActiveShortcutContainer());
+                return true;
+            }
             const container = findActiveShortcutContainer();
             if (!container) {
                 showToast('No active post or story found.', 'error');
@@ -3162,6 +3227,7 @@
             GM_registerMenuCommand('Capture Frame / Thumbnail (Alt+Z)', () => triggerShortcutAction('frame_or_thumb'), { accessKey: 'z', autoClose: true });
             GM_registerMenuCommand('Download Thumbnail (Alt+T)', () => triggerShortcutAction('thumb'), { accessKey: 't', autoClose: true });
             GM_registerMenuCommand('Open Visual Picker (Alt+P)', () => triggerShortcutAction('all'), { accessKey: 'p', autoClose: true });
+            GM_registerMenuCommand('Unfollow Story Author (Alt+Q)', () => triggerShortcutAction('unfollow_story'), { accessKey: 'q', autoClose: true });
         }
 
         document.addEventListener('keydown', (e) => {
@@ -3181,6 +3247,7 @@
                 else if (key === 'z') { e.preventDefault(); triggerShortcutAction('frame_or_thumb'); }
                 else if (key === 't') { e.preventDefault(); triggerShortcutAction('thumb'); }
                 else if (key === 'p') { e.preventDefault(); triggerShortcutAction('all'); }
+                else if (key === 'q') { e.preventDefault(); triggerShortcutAction('unfollow_story'); }
                 return;
             }
 

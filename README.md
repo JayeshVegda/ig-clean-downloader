@@ -63,6 +63,7 @@ All actions work on the hovered post, open post modal, or active Story/Highlight
 | **`Alt + Z`** | **`Z`** / **`F`** | `Capture Frame / Thumbnail` | Capture exact video frame (`.png`), or thumbnail (`.jpg`) if image |
 | **`Alt + T`** | **`T`** | `Download Thumbnail` | Download highest-resolution cover thumbnail (`.jpg`) |
 | **`Alt + P`** | **`P`** | `Open Visual Picker` | Open Visual Media & Thumbnail Picker modal |
+| **`Alt + Q`** | — | `Unfollow Story Author` | Unfollow the author of the currently viewed Story |
 | **`Esc`** | — | — | Close any open modal |
 
 ---
