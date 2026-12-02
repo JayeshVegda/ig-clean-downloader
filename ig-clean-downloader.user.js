@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         jayeshvegda
 // @namespace    https://github.com/mandy321/ig-clean-downloader
-// @version      1.7.1
+// @version      1.7.2
 // @author       jayeshvegda
 // @license      MIT
 // @description  Download or preview in a new tab the highest-quality Instagram posts, carousels, reels, stories, highlights, video thumbnails, and HD profile pictures, with thumbnail picker modal, story tagged profiles, and native video controls.
@@ -1955,25 +1955,42 @@
         return downloadFile(imageUrl, `${baseName}.jpg`);
     }
 
-    let unfollowInFlight = false;
-    async function unfollowStoryAuthor(container) {
-        if (!location.pathname.startsWith('/stories/')) {
-            showToast('Alt+Q only works while viewing a story.', 'error');
-            return;
-        }
-        if (unfollowInFlight) return;
-        unfollowInFlight = true;
+    let followToggleInFlight = false;
+    async function toggleFollowAuthor(container) {
+        if (followToggleInFlight) return;
+        followToggleInFlight = true;
         try {
-            const hlMatch = location.pathname.match(/\/stories\/highlights\/(\d+)/);
-            const stMatch = location.pathname.match(/\/stories\/([^/]+)(?:\/(\d+))?/);
-            const storyUserFromUrl = (!hlMatch && stMatch?.[1] && stMatch[1] !== 'highlights') ? stMatch[1] : null;
-            const storyId = stMatch?.[2] || null;
-            const storyScope = container?.closest?.('section') || container || document.querySelector('section');
-            const item = (storyId && mediaById.get(storyId)) || null;
-            const username = storyUserFromUrl || getUsernameFromContainer(storyScope, item);
+            let username = null;
+            let containerModule = 'profile';
+
+            if (location.pathname.startsWith('/stories/')) {
+                containerModule = 'stories';
+                const hlMatch = location.pathname.match(/\/stories\/highlights\/(\d+)/);
+                const stMatch = location.pathname.match(/\/stories\/([^/]+)(?:\/(\d+))?/);
+                const storyUserFromUrl = (!hlMatch && stMatch?.[1] && stMatch[1] !== 'highlights') ? stMatch[1] : null;
+                const storyId = stMatch?.[2] || null;
+                const storyScope = container?.closest?.('section') || container || document.querySelector('section');
+                const item = (storyId && mediaById.get(storyId)) || null;
+                username = storyUserFromUrl || getUsernameFromContainer(storyScope, item);
+            } else {
+                if (container) {
+                    containerModule = 'feed_timeline';
+                    const shortcode = getShortcodeFromContainer(container);
+                    const media = (shortcode ? mediaByCode.get(shortcode) : null) || findMediaInReactFiber(container, shortcode);
+                    const postUser = getUsernameFromContainer(container, media);
+                    if (postUser && postUser !== 'instagram') username = postUser;
+                }
+                if (!username) {
+                    const profMatch = location.pathname.match(/^\/([A-Za-z0-9._]+)\/?(?:reels|tagged|saved)?\/?$/);
+                    if (profMatch?.[1] && !RESERVED_SEGMENTS.has(profMatch[1].toLowerCase())) {
+                        username = profMatch[1];
+                        containerModule = 'profile';
+                    }
+                }
+            }
 
             if (!username || username === 'instagram') {
-                showToast('Could not identify story author.', 'error');
+                showToast('Could not identify user to follow/unfollow.', 'error');
                 return;
             }
 
@@ -1988,58 +2005,116 @@
                 return;
             }
 
-            showToast(`Unfollowing @${username}...`);
             const fetcher = typeof origFetch === 'function' ? (...a) => origFetch.apply(pageWin, a) : pageWin.fetch.bind(pageWin);
-            const headers = {
-                ...getIgHeaders(),
+            const igHeaders = getIgHeaders();
+
+            // Check live friendship status first so toggle is always accurate
+            let isFollowing = !!(user?.friendship_status?.following ?? user?.followed_by_viewer);
+            let isRequested = !!user?.friendship_status?.outgoing_request;
+            try {
+                const showRes = await fetcher(`/api/v1/friendships/show/${encodeURIComponent(userId)}/`, {
+                    credentials: 'include',
+                    headers: igHeaders
+                });
+                if (showRes.ok) {
+                    const showData = await showRes.json().catch(() => null);
+                    if (showData && typeof showData.following === 'boolean') {
+                        isFollowing = showData.following;
+                        isRequested = !!showData.outgoing_request;
+                    }
+                }
+            } catch (_) {}
+
+            const shouldUnfollow = isFollowing || isRequested;
+            showToast(`${shouldUnfollow ? 'Unfollowing' : 'Following'} @${username}...`);
+
+            const postHeaders = {
+                ...igHeaders,
                 'x-requested-with': 'XMLHttpRequest',
                 'Content-Type': 'application/x-www-form-urlencoded'
             };
 
-            const isUnfollowedResp = (data) => !!(
-                data?.status === 'ok' ||
-                data?.friendship_status?.following === false ||
-                data?.data?.xdt_destroy_friendship?.friendship_status?.following === false
-            );
+            const applyCachedStatus = (following, outgoing = false) => {
+                const existing = userByName.get(username.toLowerCase()) || user || { username, id: userId, pk: userId };
+                userByName.set(username.toLowerCase(), {
+                    ...existing,
+                    followed_by_viewer: following,
+                    friendship_status: { ...(existing.friendship_status || {}), following, outgoing_request: outgoing }
+                });
+            };
 
-            // 1. Primary: Instagram Web REST unfollow endpoint
-            for (const url of [
-                `/api/v1/web/friendships/${encodeURIComponent(userId)}/unfollow/`,
-                `/api/v1/friendships/destroy/${encodeURIComponent(userId)}/`
-            ]) {
-                try {
-                    const res = await fetcher(url, {
-                        method: 'POST',
-                        credentials: 'include',
-                        headers,
-                        body: `user_id=${encodeURIComponent(userId)}&container_module=stories`
-                    });
-                    const data = await res.json().catch(() => null);
-                    if (res.ok && isUnfollowedResp(data)) {
-                        showToast(`Unfollowed @${username}`);
-                        return;
-                    }
-                    console.warn('[IG Clean] Unfollow attempt non-ok:', url, res.status, data);
-                } catch (e) {
-                    console.warn('[IG Clean] Unfollow attempt error:', url, e);
+            if (shouldUnfollow) {
+                const isUnfollowedResp = (data) => !!(
+                    data?.status === 'ok' ||
+                    data?.friendship_status?.following === false ||
+                    data?.data?.xdt_destroy_friendship?.friendship_status?.following === false
+                );
+
+                for (const url of [
+                    `/api/v1/web/friendships/${encodeURIComponent(userId)}/unfollow/`,
+                    `/api/v1/friendships/destroy/${encodeURIComponent(userId)}/`
+                ]) {
+                    try {
+                        const res = await fetcher(url, {
+                            method: 'POST',
+                            credentials: 'include',
+                            headers: postHeaders,
+                            body: `user_id=${encodeURIComponent(userId)}&container_module=${encodeURIComponent(containerModule)}`
+                        });
+                        const data = await res.json().catch(() => null);
+                        if (res.ok && isUnfollowedResp(data)) {
+                            applyCachedStatus(false, false);
+                            showToast(`Unfollowed @${username}`);
+                            return;
+                        }
+                    } catch (_) {}
                 }
-            }
 
-            // 2. Fallback: Polaris GraphQL unfollow mutation
-            const gql = await postGraphQLQuery(GQL_DOCS.UNFOLLOW, {
-                target_user_id: String(userId),
-                container_module: 'stories'
-            });
-            if (isUnfollowedResp(gql)) {
-                showToast(`Unfollowed @${username}`);
-                return;
+                const gql = await postGraphQLQuery(GQL_DOCS.UNFOLLOW, {
+                    target_user_id: String(userId),
+                    container_module: containerModule
+                });
+                if (isUnfollowedResp(gql)) {
+                    applyCachedStatus(false, false);
+                    showToast(`Unfollowed @${username}`);
+                    return;
+                }
+                showToast(`Could not unfollow @${username}.`, 'error');
+            } else {
+                const isFollowedResp = (data) => !!(
+                    data?.status === 'ok' ||
+                    data?.result === 'following' ||
+                    data?.result === 'requested' ||
+                    data?.friendship_status?.following === true ||
+                    data?.friendship_status?.outgoing_request === true
+                );
+
+                for (const url of [
+                    `/api/v1/web/friendships/${encodeURIComponent(userId)}/follow/`,
+                    `/api/v1/friendships/create/${encodeURIComponent(userId)}/`
+                ]) {
+                    try {
+                        const res = await fetcher(url, {
+                            method: 'POST',
+                            credentials: 'include',
+                            headers: postHeaders,
+                            body: `user_id=${encodeURIComponent(userId)}&container_module=${encodeURIComponent(containerModule)}`
+                        });
+                        const data = await res.json().catch(() => null);
+                        if (res.ok && isFollowedResp(data)) {
+                            const requested = data?.result === 'requested' || !!data?.friendship_status?.outgoing_request;
+                            applyCachedStatus(!requested, requested);
+                            showToast(requested ? `Requested @${username}` : `Followed @${username}`);
+                            return;
+                        }
+                    } catch (_) {}
+                }
+                showToast(`Could not follow @${username}.`, 'error');
             }
-            console.warn('[IG Clean] Unfollow GraphQL response:', gql);
-            showToast(`Could not unfollow @${username}.`, 'error');
         } catch (err) {
-            showToast(`Unfollow failed: ${err?.message || err}`, 'error');
+            showToast(`Follow toggle failed: ${err?.message || err}`, 'error');
         } finally {
-            unfollowInFlight = false;
+            followToggleInFlight = false;
         }
     }
 
@@ -3227,7 +3302,7 @@
 
         const triggerShortcutAction = (action) => {
             if (action === 'unfollow_story') {
-                unfollowStoryAuthor(findActiveShortcutContainer());
+                toggleFollowAuthor(findActiveShortcutContainer());
                 return true;
             }
             const container = findActiveShortcutContainer();
@@ -3260,7 +3335,7 @@
             GM_registerMenuCommand('Capture Frame / Thumbnail (Alt+Z)', () => triggerShortcutAction('frame_or_thumb'), { accessKey: 'z', autoClose: true });
             GM_registerMenuCommand('Download Thumbnail (Alt+T)', () => triggerShortcutAction('thumb'), { accessKey: 't', autoClose: true });
             GM_registerMenuCommand('Open Visual Picker (Alt+P)', () => triggerShortcutAction('all'), { accessKey: 'p', autoClose: true });
-            GM_registerMenuCommand('Unfollow Story Author (Alt+Q)', () => triggerShortcutAction('unfollow_story'), { accessKey: 'q', autoClose: true });
+            GM_registerMenuCommand('Follow / Unfollow Author (Alt+Q)', () => triggerShortcutAction('unfollow_story'), { accessKey: 'q', autoClose: true });
         }
 
         document.addEventListener('keydown', (e) => {
